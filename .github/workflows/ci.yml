@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    name: Test (${{ matrix.os }} · Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: ["22", "24"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Syntax check all source and script files
+        shell: bash
+        run: |
+          for f in src/*.mjs src/ui/monitor-app.js scripts/*.mjs test/*.mjs; do
+            node --check "$f"
+          done
+
+      - name: Run offline test suite
+        run: npm test
+
+      - name: Verify npm pack contents (no runtime leaks)
+        shell: bash
+        run: |
+          out=$(npm pack --dry-run 2>&1)
+          echo "$out"
+          echo "$out" | grep -q "LICENSE"
+          echo "$out" | grep -q "src/ui/monitor.html"
+          if echo "$out" | grep -q "runs/"; then
+            echo "ERROR: runs/ directory must not be included in npm package"
+            exit 1
+          fi

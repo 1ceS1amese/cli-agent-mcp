@@ -1,0 +1,25 @@
+# Runtime state, SQLite databases, and worker logs
+runs/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.jsonl
+*.stderr.log
+*.prompt.md
+sessions.json
+sessions.json.migrated
+
+# Packaging & dependencies
+node_modules/
+*.tgz
+dist/
+coverage/
+
+# Environment & OS / IDE artifacts
+.env
+.env.*
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+tmp/

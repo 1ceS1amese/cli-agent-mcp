@@ -1,0 +1,54 @@
+{
+  "name": "cli-agent-mcp",
+  "version": "0.4.0",
+  "description": "Lightweight zero-runtime-dependency MCP server, side-pane terminal monitor (MCP App), and CLI watcher to orchestrate local Codex CLI and Pi CLI workers with persistent named sessions.",
+  "license": "AGPL-3.0-only",
+  "author": "1ceS1amese",
+  "homepage": "https://github.com/1ceS1amese/cli-agent-mcp#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/1ceS1amese/cli-agent-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/1ceS1amese/cli-agent-mcp/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "mcp-server",
+    "mcp-app",
+    "codex",
+    "codex-cli",
+    "pi",
+    "pi-cli",
+    "antigravity",
+    "terminal-monitor",
+    "sqlite",
+    "agent-orchestration"
+  ],
+  "type": "module",
+  "main": "src/mcp-server.mjs",
+  "bin": {
+    "cli-agent-mcp": "src/mcp-server.mjs",
+    "cli-agent-watch": "src/cli-monitor.mjs"
+  },
+  "files": [
+    "src/",
+    "scripts/",
+    "examples/",
+    "LICENSE",
+    "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node src/mcp-server.mjs",
+    "watch": "node src/cli-monitor.mjs",
+    "build:ui": "node scripts/build-ui.mjs",
+    "test": "node --test test/self-test.mjs",
+    "pack:check": "npm pack --dry-run"
+  }
+}
