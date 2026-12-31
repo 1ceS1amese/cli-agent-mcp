@@ -205,13 +205,49 @@ test("Pi tracker extracts session id, tools, final message, and detects silent a
   assert.equal(tracker.state.errorMessage, "Provider 500");
 });
 
-test("Local runtime discovery detects newest codex and pi, and compareVersions handles prerelease semver", () => {
+test("Local runtime discovery detects codex and pi runtimes, and compareVersions handles prerelease semver", () => {
   assert.ok(compareVersions("codex-cli 0.180.0-alpha.5.1", "codex-cli 0.167.0-alpha.4.1") > 0);
   assert.ok(compareVersions("0.180.0", "0.180.0-alpha.5.1") > 0);
 
+  // Verify discovery works cleanly on any machine (including CI without Codex/Pi preinstalled)
+  // via explicit CODEX_BIN and PI_LAUNCHER overrides.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cli-agent-discovery-"));
+  const prevCodex = process.env.CODEX_BIN;
+  const prevPi = process.env.PI_LAUNCHER;
+  try {
+    const mockPi = path.join(tmpDir, "mock-pi.js");
+    fs.writeFileSync(mockPi, "console.log('1.9.0');\n", "utf8");
+    const mockCodex =
+      process.platform === "win32"
+        ? path.join(tmpDir, "mock-codex.cmd")
+        : path.join(tmpDir, "mock-codex.sh");
+    if (process.platform === "win32") {
+      fs.writeFileSync(mockCodex, "@echo off\r\necho codex-cli 0.180.0-alpha.5.1\r\n", "utf8");
+    } else {
+      fs.writeFileSync(mockCodex, "#!/bin/sh\necho 'codex-cli 0.180.0-alpha.5.1'\n", "utf8");
+      fs.chmodSync(mockCodex, 0o755);
+    }
+    process.env.CODEX_BIN = mockCodex;
+    process.env.PI_LAUNCHER = mockPi;
+    const mocked = inspectAgents();
+    assert.equal(mocked.codex.available, true, `Mock Codex failed: ${JSON.stringify(mocked.codex)}`);
+    assert.equal(mocked.pi.available, true, `Mock Pi failed: ${JSON.stringify(mocked.pi)}`);
+    assert.match(String(mocked.pi.version || ""), /1\.9\.0/);
+  } finally {
+    if (prevCodex === undefined) delete process.env.CODEX_BIN;
+    else process.env.CODEX_BIN = prevCodex;
+    if (prevPi === undefined) delete process.env.PI_LAUNCHER;
+    else process.env.PI_LAUNCHER = prevPi;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
   const info = inspectAgents();
-  assert.equal(info.codex.available, true, `Codex missing: ${JSON.stringify(info.codex)}`);
-  assert.equal(info.pi.available, true, `Pi missing: ${JSON.stringify(info.pi)}`);
+  assert.equal(typeof info.codex.available, "boolean");
+  assert.equal(typeof info.pi.available, "boolean");
+  if (process.env.REQUIRE_LOCAL_AGENTS === "1") {
+    assert.equal(info.codex.available, true, `Codex missing: ${JSON.stringify(info.codex)}`);
+    assert.equal(info.pi.available, true, `Pi missing: ${JSON.stringify(info.pi)}`);
+  }
 });
 
 test("derivePiSessionId and syncCodexSessionName handle ASCII/CJK names and native Codex SQLite + index sync", async () => {
@@ -1219,8 +1255,14 @@ test("MCP handshake, MCP App resource/entrypoints, open_monitor, and list_agents
 
     const agents = await client.callTool("list_agents");
     assert.equal(agents.isError, false);
-    assert.equal(agents.data.codex.available, true);
-    assert.equal(agents.data.pi.available, true);
+    assert.equal(typeof agents.data.codex.available, "boolean");
+    assert.equal(typeof agents.data.pi.available, "boolean");
+    assert.ok(Array.isArray(agents.data.codex.capabilities?.modes));
+    assert.ok(Array.isArray(agents.data.pi.capabilities?.modes));
+    if (process.env.REQUIRE_LOCAL_AGENTS === "1") {
+      assert.equal(agents.data.codex.available, true);
+      assert.equal(agents.data.pi.available, true);
+    }
   } finally {
     await client.close();
     fs.rmSync(tmpRuns, { recursive: true, force: true });
