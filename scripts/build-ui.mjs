@@ -318,6 +318,10 @@ html, body {
   background: color-mix(in srgb, var(--accent) 18%, var(--bg-3));
   color: var(--accent);
 }
+.agent-agy {
+  background: color-mix(in srgb, #bb9af7 20%, var(--bg-3));
+  color: #bb9af7;
+}
 
 .badge {
   display: inline-flex;

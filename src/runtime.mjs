@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { spawnSync } from "node:child_process";
+import { getAgentAdapter, listAgentIds } from "./adapters/registry.mjs";
 
 let cachedWinAppsCodexExe = null;
 let lastWinAppsMissAt = 0;
@@ -391,10 +392,67 @@ export function resolvePiRuntime() {
   };
 }
 
+export function resolveAgyRuntime() {
+  if (process.env.AGY_BIN && isFile(process.env.AGY_BIN)) {
+    return {
+      available: true,
+      source: "env:AGY_BIN",
+      command: process.env.AGY_BIN,
+      baseArgs: [],
+    };
+  }
+
+  const onPath = findOnPath(process.platform === "win32" ? ["agy.exe", "agy.cmd", "agy.bat"] : ["agy"]);
+  if (onPath) {
+    return {
+      available: true,
+      source: "PATH",
+      command: onPath,
+      baseArgs: [],
+    };
+  }
+
+  const candidates = [];
+  if (process.platform === "win32") {
+    const localAppData = getLocalAppData();
+    if (localAppData) {
+      candidates.push(path.join(localAppData, "agy", "bin", "agy.exe"));
+      candidates.push(path.join(localAppData, "Programs", "Antigravity", "bin", "agy.exe"));
+    }
+  } else {
+    candidates.push(path.join(os.homedir(), ".local", "bin", "agy"));
+    candidates.push("/usr/local/bin/agy");
+    candidates.push("/opt/homebrew/bin/agy");
+  }
+
+  for (const candidate of candidates) {
+    if (isFile(candidate)) {
+      return {
+        available: true,
+        source: "local-install",
+        command: candidate,
+        baseArgs: [],
+      };
+    }
+  }
+
+  return {
+    available: false,
+    source: null,
+    command: null,
+    baseArgs: [],
+    error: "agy CLI (Antigravity) not found. Set AGY_BIN env var or install Antigravity CLI.",
+  };
+}
+
 export function resolveAgentRuntime(agent) {
   if (agent === "codex") return resolveCodexRuntime();
   if (agent === "pi") return resolvePiRuntime();
-  return { available: false, error: `Unsupported agent: ${agent}. Expected "codex" or "pi".` };
+  if (agent === "agy") return resolveAgyRuntime();
+  return {
+    available: false,
+    error: `Unsupported agent: ${agent}. Expected one of: ${listAgentIds().join(", ")}.`,
+  };
 }
 
 function probeVersion(runtime) {
@@ -414,24 +472,17 @@ function probeVersion(runtime) {
 }
 
 export function inspectAgents() {
-  const codex = resolveCodexRuntime();
-  const pi = resolvePiRuntime();
-  return {
-    codex: {
-      ...codex,
-      version: probeVersion(codex),
-      capabilities: {
-        modes: ["exec", "resume", "review"],
-        structuredStream: "--json",
-      },
-    },
-    pi: {
-      ...pi,
-      version: probeVersion(pi),
-      capabilities: {
-        modes: ["print-json", "session-resume"],
-        structuredStream: "--mode json",
-      },
-    },
-  };
+  const result = {};
+  for (const id of listAgentIds()) {
+    const adapter = getAgentAdapter(id);
+    const runtime = resolveAgentRuntime(id);
+    result[id] = {
+      ...runtime,
+      name: adapter?.name || id,
+      short_label: adapter?.shortLabel || id.toUpperCase(),
+      version: probeVersion(runtime),
+      capabilities: adapter?.capabilities || {},
+    };
+  }
+  return result;
 }

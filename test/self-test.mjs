@@ -1220,7 +1220,7 @@ test("MCP handshake, MCP App resource/entrypoints, open_monitor, and list_agents
       clientInfo: { name: "self-test", version: "1.0.0" },
     });
     assert.equal(init.result.serverInfo.name, "cli-agent-mcp");
-    assert.equal(init.result.serverInfo.version, "0.4.0");
+    assert.equal(init.result.serverInfo.version, "0.5.0");
     assert.ok(init.result.capabilities.resources, "Expected resources capability for MCP App");
     client.notify("notifications/initialized");
 
@@ -1228,6 +1228,8 @@ test("MCP handshake, MCP App resource/entrypoints, open_monitor, and list_agents
     const tools = toolsRes.result.tools;
     const openMonitor = tools.find((t) => t.name === "open_monitor");
     assert.equal(openMonitor._meta?.ui?.resourceUri, "ui://cli-agent/monitor.html");
+    assert.equal(openMonitor._meta?.["openai/outputTemplate"], "ui://cli-agent/monitor.html");
+    assert.equal(openMonitor._meta?.["openai/widgetAccessible"], true);
     assert.equal(openMonitor._meta?.["com.google.antigravity/ui"]?.entrypoints?.[0]?.type, "aux_pane");
 
     for (const appToolName of ["_monitor_snapshot", "_monitor_stream", "_monitor_open_shell", "_monitor_send_prompt"]) {
@@ -1257,11 +1259,14 @@ test("MCP handshake, MCP App resource/entrypoints, open_monitor, and list_agents
     assert.equal(agents.isError, false);
     assert.equal(typeof agents.data.codex.available, "boolean");
     assert.equal(typeof agents.data.pi.available, "boolean");
+    assert.equal(typeof agents.data.agy.available, "boolean");
     assert.ok(Array.isArray(agents.data.codex.capabilities?.modes));
     assert.ok(Array.isArray(agents.data.pi.capabilities?.modes));
+    assert.ok(Array.isArray(agents.data.agy.capabilities?.modes));
     if (process.env.REQUIRE_LOCAL_AGENTS === "1") {
       assert.equal(agents.data.codex.available, true);
       assert.equal(agents.data.pi.available, true);
+      assert.equal(agents.data.agy.available, true);
     }
   } finally {
     await client.close();
@@ -1897,6 +1902,209 @@ if (prompt.includes("SLEEP_LONG")) {
     assert.equal(cwdRec.cwd, tmpDir, "Stored cwd must remain unchanged after rejected resume_worker");
   } finally {
     await Promise.all([clientA.close(), clientB.close()]);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Antigravity (agy) adapter: stream-json parsing, named session continuity, permission_mode inheritance, and terminal stream", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cli-agent-mcp-agy-"));
+  const tmpRuns = path.join(tmpDir, "runs");
+  const mockAgyScript = path.join(tmpDir, "mock-agy.mjs");
+  fs.writeFileSync(
+    mockAgyScript,
+    `
+const args = process.argv.slice(2);
+if (args.includes("--version")) {
+  console.log("1.6.6-mock");
+  process.exit(0);
+}
+const convIdx = args.indexOf("--conversation");
+const convId = convIdx !== -1 ? args[convIdx + 1] : "agy-conv-1111-2222";
+const modeIdx = args.indexOf("--mode");
+const permMode = modeIdx !== -1 ? args[modeIdx + 1] : "default";
+const pIdx = args.indexOf("-p");
+const prompt = pIdx !== -1 ? args[pIdx + 1] : "";
+const leakedEnv = Boolean(process.env.ANTIGRAVITY_CONVERSATION_ID);
+
+console.log(JSON.stringify({ event: "init", conversation_id: convId, init: { cwd: process.cwd(), permission_mode: permMode } }));
+console.log(JSON.stringify({ event: "step_update", step_update: { conversation_id: convId, step_index: 0, state: "DONE", step_type: "user_input" } }));
+console.log(JSON.stringify({ event: "step_update", step_update: { conversation_id: convId, step_index: 1, state: "ACTIVE", step_type: "tool", tool_name: "read_file", tool_info: { name: "read_file", parameters: { Path: "README.md" } } } }));
+console.log(JSON.stringify({ event: "step_update", step_update: { conversation_id: convId, step_index: 1, state: "DONE", step_type: "tool", tool_name: "read_file", duration_seconds: 0.12, tool_info: { name: "read_file", parameters: { Path: "README.md" }, output: "ok" } } }));
+const reply = JSON.stringify({ convId, permMode, prompt, leakedEnv });
+console.log(JSON.stringify({ event: "step_update", step_update: { conversation_id: convId, step_index: 2, state: "ACTIVE", step_type: "agent_response", text_delta: reply } }));
+console.log(JSON.stringify({ event: "step_update", step_update: { conversation_id: convId, step_index: 2, state: "DONE", step_type: "agent_response", duration_seconds: 0.4, usage: { input_tokens: 100, output_tokens: 25, total_tokens: 125 } } }));
+console.log(JSON.stringify({ event: "result", result: { conversation_id: convId, status: "SUCCESS", response: reply, num_turns: 1, usage: { input_tokens: 100, output_tokens: 25, total_tokens: 125 } } }));
+`,
+    "utf8"
+  );
+
+  const mockAgyBin =
+    process.platform === "win32" ? path.join(tmpDir, "mock-agy.cmd") : path.join(tmpDir, "mock-agy.sh");
+  if (process.platform === "win32") {
+    fs.writeFileSync(mockAgyBin, `@echo off\r\n"${process.execPath}" "${mockAgyScript}" %*\r\n`, "utf8");
+  } else {
+    fs.writeFileSync(mockAgyBin, `#!/bin/sh\nexec "${process.execPath}" "${mockAgyScript}" "$@"\n`, "utf8");
+    fs.chmodSync(mockAgyBin, 0o755);
+  }
+
+  const client = createMcpClient({
+    CLI_AGENT_MCP_RUNS_DIR: tmpRuns,
+    AGY_BIN: mockAgyBin,
+    ANTIGRAVITY_CONVERSATION_ID: "parent-conv-should-not-leak",
+  });
+  try {
+    await client.request("initialize", {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "agy-test", version: "1.0.0" },
+    });
+    client.notify("notifications/initialized");
+
+    const agents = await client.callTool("list_agents");
+    assert.equal(agents.data.agy.available, true);
+    assert.match(String(agents.data.agy.version || ""), /1\.6\.6-mock/);
+
+    const r1 = await client.callTool("start_worker", {
+      agent: "agy",
+      cwd: tmpDir,
+      session_name: "cross-host-agy-task",
+      permission_mode: "auto",
+      effort: "low",
+      prompt: "turn one",
+      wait_sec: 15,
+    });
+    assert.equal(r1.isError, false, JSON.stringify(r1.data));
+    assert.equal(r1.data.status, "completed");
+    assert.equal(r1.data.session_id, "agy-conv-1111-2222");
+    assert.equal(r1.data.cli_commands.resume_interactive, "agy --conversation agy-conv-1111-2222");
+    const parsed1 = JSON.parse(r1.data.last_message);
+    assert.equal(parsed1.permMode, "auto");
+    assert.equal(parsed1.leakedEnv, false, "Parent ANTIGRAVITY_CONVERSATION_ID must not leak into agy child");
+
+    // Second start_worker with same session_name reuses conversation_id and inherits permission_mode!
+    const r2 = await client.callTool("start_worker", {
+      agent: "agy",
+      cwd: tmpDir,
+      session_name: "cross-host-agy-task",
+      prompt: "turn two",
+      wait_sec: 15,
+    });
+    assert.equal(r2.isError, false, JSON.stringify(r2.data));
+    assert.equal(r2.data.reused_session, true);
+    assert.equal(r2.data.session_id, "agy-conv-1111-2222");
+    const parsed2 = JSON.parse(r2.data.last_message);
+    assert.equal(parsed2.convId, "agy-conv-1111-2222");
+    assert.equal(parsed2.permMode, "auto");
+
+    // Terminal stream renders agy init, tool, assistant, and turn_done entries cleanly.
+    const streamRes = await client.callTool("_monitor_stream", {
+      worker_id: r1.data.worker_id,
+      after_seq: 0,
+      limit: 50,
+    });
+    assert.equal(streamRes.isError, false);
+    const kinds = streamRes.structuredContent.entries.map((e) => e.kind);
+    assert.ok(kinds.includes("system"), `Expected system entry, got ${JSON.stringify(kinds)}`);
+    assert.ok(kinds.includes("tool_start"), `Expected tool_start entry, got ${JSON.stringify(kinds)}`);
+    assert.ok(kinds.includes("tool_done"), `Expected tool_done entry, got ${JSON.stringify(kinds)}`);
+    assert.ok(kinds.includes("assistant"), `Expected assistant entry, got ${JSON.stringify(kinds)}`);
+
+    if (process.platform === "win32") {
+      const shellDry = await client.callTool("_monitor_open_shell", {
+        worker_id: r1.data.worker_id,
+        mode: "resume",
+        dry_run: true,
+      });
+      assert.equal(shellDry.isError, false);
+      assert.equal(shellDry.structuredContent.human_command, "agy --conversation agy-conv-1111-2222");
+    }
+  } finally {
+    await client.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Embedded Local Web Monitor enforces token & origin security and serves monitor UI + API for any MCP host", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cli-agent-mcp-web-"));
+  const tmpRuns = path.join(tmpDir, "runs");
+  const client = createMcpClient({ CLI_AGENT_MCP_RUNS_DIR: tmpRuns });
+  try {
+    await client.request("initialize", {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "codex-desktop-sim", version: "1.0.0" },
+    });
+    client.notify("notifications/initialized");
+
+    const mon = await client.callTool("open_monitor", { start_web: true });
+    assert.equal(mon.isError, false, JSON.stringify(mon.data));
+    const webUrl = mon.structuredContent?.web_url;
+    assert.ok(webUrl && /^http:\/\/127\.0\.0\.1:\d+\/\?token=[a-f0-9]{32}$/.test(webUrl), `Unexpected web_url: ${webUrl}`);
+    assert.ok(Array.isArray(mon.structuredContent?.agent_catalog));
+    const catalogIds = mon.structuredContent.agent_catalog.map((a) => a.id);
+    assert.deepEqual(catalogIds, ["codex", "pi", "agy"]);
+
+    const parsedUrl = new URL(webUrl);
+    const token = parsedUrl.searchParams.get("token");
+    const baseUrl = parsedUrl.origin;
+
+    // 1. Missing/invalid token on HTML and API must return 401.
+    const unauthHtml = await fetch(`${baseUrl}/`);
+    assert.equal(unauthHtml.status, 401);
+    const unauthApi = await fetch(`${baseUrl}/api/tool`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "_monitor_snapshot", arguments: {} }),
+    });
+    assert.equal(unauthApi.status, 401);
+
+    // 2. Cross-origin POST must be rejected with 403.
+    const badOrigin = await fetch(`${baseUrl}/api/tool`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Monitor-Token": token,
+        Origin: "https://evil.example",
+      },
+      body: JSON.stringify({ name: "_monitor_snapshot", arguments: {} }),
+    });
+    assert.equal(badOrigin.status, 403);
+
+    // 3. Disallowed tool (e.g., start_worker) must be rejected with 403.
+    const badTool = await fetch(`${baseUrl}/api/tool`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Monitor-Token": token,
+      },
+      body: JSON.stringify({ name: "start_worker", arguments: { agent: "pi", cwd: tmpDir } }),
+    });
+    assert.equal(badTool.status, 403);
+
+    // 4. Valid token serves the exact single-file monitor.html bundle.
+    const okHtml = await fetch(webUrl);
+    assert.equal(okHtml.status, 200);
+    const htmlBody = await okHtml.text();
+    assert.match(htmlBody, /CLI Agent 监控/);
+    assert.match(htmlBody, /X-Monitor-Token/);
+
+    // 5. Valid token calls _monitor_snapshot over HTTP and returns unified snapshot + agent_catalog.
+    const okApi = await fetch(`${baseUrl}/api/tool`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Monitor-Token": token,
+        Origin: baseUrl,
+      },
+      body: JSON.stringify({ name: "_monitor_snapshot", arguments: {} }),
+    });
+    assert.equal(okApi.status, 200);
+    const payload = await okApi.json();
+    assert.equal(payload.isError, false);
+    assert.equal(payload.structuredContent.summary.running_workers, 0);
+    assert.ok(payload.structuredContent.agent_catalog.some((a) => a.id === "agy"));
+  } finally {
+    await client.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

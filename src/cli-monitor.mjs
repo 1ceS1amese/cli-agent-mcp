@@ -2,6 +2,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { SessionStore } from "./session-store.mjs";
+import { getAgentAdapter } from "./adapters/registry.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, "..");
@@ -91,12 +92,15 @@ function renderSnapshot(opts) {
   );
   lines.push("─".repeat(78));
 
-  lines.push(`${c.bold}Named Sessions (Codex / Pi 可见 & 同会话续跑)${c.reset}`);
+  lines.push(`${c.bold}Named Sessions (Codex / Pi / Antigravity 可见 & 同会话续跑)${c.reset}`);
   if (sessions.length === 0) {
     lines.push(`  ${c.dim}(暂无命名会话记录)${c.reset}`);
   } else {
     for (const s of sessions.slice(0, 12)) {
-      const agentTag = s.agent === "codex" ? `${c.green}[codex]${c.reset}` : `${c.blue}[pi]   ${c.reset}`;
+      const adapter = getAgentAdapter(s.agent);
+      const colorCode = adapter?.accentColor === "green" ? c.green : adapter?.accentColor === "purple" ? c.cyan : c.blue;
+      const padded = `[${s.agent}]`.padEnd(7);
+      const agentTag = `${colorCode}${padded}${c.reset}`;
       const resumeCmd = s.cli_commands?.resume_interactive || "";
       lines.push(
         `  ${agentTag} ${c.bold}${s.session_name}${c.reset}  ${statusBadge(s.status)}  ${c.dim}runs=${s.run_count || 1}  updated=${fmtShortTime(s.updated_at)}${c.reset}`

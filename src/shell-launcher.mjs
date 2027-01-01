@@ -3,6 +3,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { resolveAgentRuntime } from "./runtime.mjs";
+import { getAgentAdapter, formatAgentDisplayName } from "./adapters/registry.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, "..");
@@ -92,7 +93,7 @@ export function buildExternalShellSpec({
   const pwshExe = resolvePowerShellExe();
   const wtExe = resolveWindowsTerminalExe();
   const label = sessionName || workerId || agent || "CLI Agent";
-  const agentTag = agent === "codex" ? "Codex" : agent === "pi" ? "Pi" : "Shell";
+  const agentTag = agent ? formatAgentDisplayName(agent) : "Shell";
   const tabTitle = sanitizeWtTitle(`[${agentTag}] ${label}`);
 
   const lines = [
@@ -119,21 +120,14 @@ export function buildExternalShellSpec({
       lines.push(`Write-Host ${psQuote(`接管命令: ${cliCommands.resume_interactive}`)} -ForegroundColor DarkGray`);
     }
   } else {
-    // mode === "resume": directly launch the resolved Codex or Pi CLI binary on this session
+    // mode === "resume": directly launch the resolved CLI binary via the Agent Adapter
     const runtime = agent ? resolveAgentRuntime(agent) : null;
-    if (agent === "codex" && runtime?.available) {
-      const cmdArgs = [...runtime.baseArgs, "resume"];
-      if (sessionId) cmdArgs.push(sessionId);
-      humanCommand = sessionId ? `codex resume ${sessionId}` : "codex resume";
-      lines.push(`Write-Host ${psQuote(`[cli-agent] 接管 Codex 会话: ${label} (${sessionId || "picker"})`)} -ForegroundColor Green`);
-      lines.push(`& ${psQuote(runtime.command)} ${cmdArgs.map(psQuote).join(" ")}`);
-    } else if (agent === "pi" && runtime?.available) {
-      const cmdArgs = [...runtime.baseArgs];
-      if (sessionId) cmdArgs.push("--session", sessionId);
-      else cmdArgs.push("--resume");
-      humanCommand = sessionId ? `pi --session ${sessionId}` : "pi --resume";
-      lines.push(`Write-Host ${psQuote(`[cli-agent] 接管 Pi 会话: ${label} (${sessionId || "picker"})`)} -ForegroundColor Cyan`);
-      lines.push(`& ${psQuote(runtime.command)} ${cmdArgs.map(psQuote).join(" ")}`);
+    const adapter = agent ? getAgentAdapter(agent) : null;
+    if (adapter && typeof adapter.buildShellResume === "function" && runtime?.available) {
+      const resumeSpec = adapter.buildShellResume({ runtime, sessionId, label });
+      humanCommand = resumeSpec.humanCommand;
+      lines.push(`Write-Host ${psQuote(resumeSpec.banner)} -ForegroundColor ${resumeSpec.color || "Cyan"}`);
+      lines.push(`& ${psQuote(runtime.command)} ${resumeSpec.cmdArgs.map(psQuote).join(" ")}`);
     } else if (cliCommands?.resume_interactive) {
       humanCommand = cliCommands.resume_interactive;
       lines.push(`Write-Host ${psQuote(`[cli-agent] 未检测到本地 ${agent} 可执行文件，请手动执行:`)} -ForegroundColor Yellow`);

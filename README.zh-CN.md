@@ -7,25 +7,27 @@
 
 [English](./README.md) | 简体中文
 
-**cli-agent-mcp** 是一个**零运行时外部依赖**的轻量化 stdio MCP 服务、Antigravity 侧边栏实时终端监控面板（**MCP App**）及命令行监控工具，用于编排本地 **Codex CLI**（`codex`）与 **Pi CLI**（`pi`），并实现**跨重启持久化的命名会话**与原生 CLI 可见性。
+**cli-agent-mcp** 是一个**零运行时外部依赖**的通用 stdio MCP 服务、双轨实时终端监控面板（**MCP App + 内置本地 Web Monitor**）及命令行监控工具，用于跨 **Codex Desktop、Antigravity、Claude Desktop、Cursor、Windsurf** 等任意 MCP 宿主统一编排本地 **Codex CLI**（`codex`）、**Pi CLI**（`pi`）与 **Antigravity CLI**（`agy`），并实现**跨重启持久化的命名会话**与原生态 CLI 接管。
 
 ---
 
 ## 核心特性
 
-- **零外部运行时依赖**：基于 Node.js `>=22.13` 内置 `node:sqlite` 与单文件预编译 MCP App（`src/ui/monitor.html`），克隆即用，无需 `npm install`。
+- **通用 Agent Adapter 注册架构（`src/adapters/registry.mjs`）**：
+  - 原生内置 **Codex CLI（`codex`）**、**Pi CLI（`pi`）** 与 **Antigravity CLI（`agy`，基于 `--output-format stream-json` + `--conversation <id>` + `--mode accept-edits|auto|plan`）**。
+  - 前端筛选标签和 MCP 参数枚举均由 Adapter 注册表动态驱动，未来接入 Claude Code 等任意 CLI Agent 只需新增一个 Adapter。
+- **零外部运行时依赖**：基于 Node.js `>=22.13` 内置 `node:sqlite`、`node:http` 与单文件预编译 UI（`src/ui/monitor.html`），克隆即用，无需 `npm install`。
 - **SQLite 持久化命名会话（多实例并发安全）**：
-  - 使用 `runs/state.sqlite`（`WAL` 模式 + `busy_timeout = 5000`）持久化命名会话和 Worker 快照。
-  - 多个 MCP 实例并发共享同一状态库互不覆盖，通过 `BEGIN IMMEDIATE` 实现跨进程同名会话互斥锁，支持跨实例 `wait_worker` / `stop_worker`，并在进程异常退出后自动清理僵尸 `running` 状态。
-- **Codex CLI 与 Pi CLI 原生可见 & 随时人工接管**：
-  - **Codex CLI**：自动同步 `session_name` 到 `~/.codex/session_index.jsonl` 与 `~/.codex/state_5.sqlite`，可直接通过 `codex resume`、`codex resume "<session_name>"` 或 `codex agents` 辨识并接管。
-  - **Pi CLI**：创建会话时写入 `--session-id <slug>` 与 `--name <session_name>`，续跑时复用 `--session <session_id>`，可直接在 `pi --resume` 中按原名看到并接管。
-- **侧边栏实时终端流监控面板（MCP App）**：
-  - 通过 `open_monitor`（`ui://cli-agent/monitor.html`）在 Antigravity 侧边栏打开 **CLI Agent 监控**。
-  - 默认展示类 Windows Terminal / PowerShell 7 实时终端流视图：单行可滚动会话标签页、命令执行 / 文件变更 / 思考过程 / 打字机回复增量流（`_monitor_stream`）、底部 `PS>` 直接发送后续指令（`_monitor_send_prompt`）、一键在本地 **PowerShell 7 / Windows Terminal** 接管会话（`_monitor_open_shell`）。
-  - 具备旧版后端自动降级渲染与明确报错提示，不留空白。
+  - 使用 `runs/state.sqlite`（`WAL` 模式 + `busy_timeout = 5000`）持久化命名会话和 Worker 快照，支持跨进程互斥锁、跨实例 `wait_worker` / `stop_worker` 及崩溃后自动清理僵尸状态。
+- **原生 CLI 可见 & 一键接管**：
+  - **Codex CLI**：自动同步 `session_name` 到 `~/.codex/session_index.jsonl` 与 `state_5.sqlite`（`codex resume`）。
+  - **Pi CLI**：创建会话时写入 `--session-id` 与 `--name`（`pi --resume` / `pi --session <id>`）。
+  - **Antigravity CLI（`agy`）**：通过 `state.sqlite` 维护 `session_name ↔ conversation_id` 映射，支持同名续跑、自动清理父进程 `ANTIGRAVITY_CONVERSATION_ID` 避免嵌套串会话，并支持 `agy --conversation <id>` 一键 PowerShell 7 接管。
+- **跨宿主完全一致的实时终端监控面板（双轨传输）**：
+  - **轨道 A — 多宿主原生 MCP Apps（SEP-1865）**：同时声明标准 `ui://`、OpenAI/Codex `openai/outputTemplate` 与 Antigravity `com.google.antigravity/ui` 侧边栏入口。
+  - **轨道 B — 内置本地 Web Monitor（`cli-agent-web` / `open_monitor({ open_browser: true })`）**：仅绑定 `127.0.0.1`、128 位随机 Token + 严格 Origin 校验 + 工具白名单，直接复用同一份 `monitor.html`——在 Codex Desktop、Cursor 或任意浏览器中呈现与 Antigravity 侧边栏像素级一致的终端流、底部 `PS>` 续跑和 PowerShell 7 接管界面。
 - **独立命令行实时监控**：
-  - 在任意终端执行 `cli-agent-watch`（或 `npm run watch`）查看与 MCP 服务端完全一致的实时状态。
+  - 在任意终端执行 `cli-agent-watch`（或 `npm run watch`）查看实时状态。
 
 ---
 
@@ -35,6 +37,7 @@
 - 本机已安装并登录至少一个受支持的 CLI：
   - [Codex CLI](https://github.com/openai/codex)（`codex`）
   - [Pi CLI](https://github.com/badlogic/pi-mono)（`pi`）
+  - Google Antigravity CLI（`agy`）
 
 ---
 
@@ -42,14 +45,15 @@
 
 ### 方式一：通过 GitHub Release 安装包全局部署（推荐）
 
-从 [Releases](https://github.com/1ceS1amese/cli-agent-mcp/releases) 下载 `cli-agent-mcp-0.4.0.tgz`，或直接用 npm 全局安装：
+从 [Releases](https://github.com/1ceS1amese/cli-agent-mcp/releases) 下载 `cli-agent-mcp-0.5.0.tgz`，或直接用 npm 全局安装：
 
 ```bash
-npm install -g https://github.com/1ceS1amese/cli-agent-mcp/releases/download/v0.4.0/cli-agent-mcp-0.4.0.tgz
+npm install -g https://github.com/1ceS1amese/cli-agent-mcp/releases/download/v0.5.0/cli-agent-mcp-0.5.0.tgz
 ```
 
-安装后即可直接使用两个全局命令：
+安装后即可直接使用三个全局命令：
 - `cli-agent-mcp` — stdio MCP 服务端入口
+- `cli-agent-web` — 本地回环 Web 监控面板（`cli-agent-web --open`）
 - `cli-agent-watch` — 命令行实时监控面板
 
 > **提示**：全局安装时建议在 MCP 客户端环境变量中设置 `CLI_AGENT_MCP_RUNS_DIR`（例如 `~/.cli-agent-mcp/runs`），避免升级全局包时覆盖持久化数据。
@@ -65,6 +69,23 @@ npm test
 ---
 
 ## MCP 客户端接入配置
+
+### Codex Desktop / Codex CLI（`~/.codex/config.toml`）
+
+```toml
+[mcp_servers.cli-agent]
+command = "cli-agent-mcp"
+# 或使用本地源码目录：
+# command = "node"
+# args = ["/path/to/cli-agent-mcp/src/mcp-server.mjs"]
+
+[mcp_servers.cli-agent.env]
+CLI_AGENT_MCP_RUNS_DIR = "/path/to/your-home/.cli-agent-mcp/runs"
+# 可选：调用 open_monitor 时自动启动内置本地 Web 监控面板并返回 URL
+CLI_AGENT_WEB_AUTO = "1"
+```
+
+在 Codex Desktop 中即可直接调用 `agent: "agy"`（Antigravity CLI）与 `agent: "pi"`，并通过 MCP Apps 内嵌面板或 `open_monitor({ open_browser: true })` / `cli-agent-web --open` 打开同款实时终端监控面板。
 
 ### Antigravity Desktop / CLI（同样适用于 Claude Desktop / Cursor / Windsurf）
 

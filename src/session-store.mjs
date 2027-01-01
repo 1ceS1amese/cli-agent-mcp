@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { getAgentAdapter } from "./adapters/registry.mjs";
 
 const MAX_STORED_SESSIONS = 200;
 const MAX_STORED_WORKERS = 200;
@@ -69,25 +70,12 @@ export function derivePiSessionId(sessionName, uniqueSuffix = null) {
   return PI_VALID_ID_RE.test(candidate) ? candidate : `s-${hash}${suffix.replace(/[^A-Za-z0-9]/g, "") || "0"}`;
 }
 
-export function buildCliCommands(agent, { sessionId, sessionName, sessionFile, cwd } = {}) {
-  if (agent === "codex") {
-    return {
-      resume_interactive: sessionId ? `codex resume ${sessionId}` : null,
-      resume_by_name: sessionName ? `codex resume "${sessionName}"` : null,
-      picker: "codex resume --all",
-      picker_all_sources: "codex resume --all --include-non-interactive",
-      cwd: cwd || null,
-    };
+export function buildCliCommands(agent, opts = {}) {
+  const adapter = getAgentAdapter(agent);
+  if (adapter && typeof adapter.buildCliCommands === "function") {
+    return adapter.buildCliCommands(opts);
   }
-  if (agent === "pi") {
-    return {
-      resume_interactive: sessionId ? `pi --session ${sessionId}` : null,
-      resume_by_file: sessionFile ? `pi --session "${sessionFile}"` : null,
-      picker: "pi --resume",
-      cwd: cwd || null,
-    };
-  }
-  return {};
+  return { cwd: opts.cwd || null };
 }
 
 export function makeSessionKey(agent, sessionName) {
@@ -116,6 +104,7 @@ function rowToSession(row) {
     model: row.model || null,
     effort: row.effort || null,
     sandbox: row.sandbox || null,
+    permission_mode: row.permission_mode || null,
     tools: row.tools || null,
     no_mcp: Boolean(row.no_mcp),
     no_extensions: Boolean(row.no_extensions),
@@ -228,6 +217,7 @@ export class SessionStore {
         model TEXT,
         effort TEXT,
         sandbox TEXT,
+        permission_mode TEXT,
         tools TEXT,
         no_mcp INTEGER NOT NULL DEFAULT 0,
         no_extensions INTEGER NOT NULL DEFAULT 0,
@@ -294,6 +284,11 @@ export class SessionStore {
     // Backward-compatible schema upgrade for existing state.sqlite databases.
     try {
       this.db.exec("ALTER TABLE workers ADD COLUMN stop_requested INTEGER NOT NULL DEFAULT 0;");
+    } catch {
+      // Column already exists
+    }
+    try {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN permission_mode TEXT;");
     } catch {
       // Column already exists
     }
@@ -481,6 +476,7 @@ export class SessionStore {
     model,
     effort,
     sandbox,
+    permissionMode,
     tools,
     noMcp,
     noExtensions,
@@ -528,6 +524,7 @@ export class SessionStore {
           model: model ?? null,
           effort: effort ?? null,
           sandbox: sandbox ?? null,
+          permission_mode: permissionMode ?? null,
           tools: tools ?? null,
           no_mcp: Boolean(noMcp),
           no_extensions: Boolean(noExtensions),
@@ -569,6 +566,7 @@ export class SessionStore {
         model: model ?? existing.model,
         effort: effort ?? existing.effort,
         sandbox: sandbox ?? existing.sandbox,
+        permission_mode: permissionMode ?? existing.permission_mode ?? null,
         tools: tools ?? existing.tools,
         no_mcp: noMcp !== undefined ? Boolean(noMcp) : existing.no_mcp,
         no_extensions: noExtensions !== undefined ? Boolean(noExtensions) : existing.no_extensions,
@@ -601,13 +599,13 @@ export class SessionStore {
       .prepare(
         `INSERT INTO sessions (
           key, session_name, agent, session_id, session_file, cwd, label, model, effort,
-          sandbox, tools, no_mcp, no_extensions, skip_git_repo_check, status, run_count,
+          sandbox, permission_mode, tools, no_mcp, no_extensions, skip_git_repo_check, status, run_count,
           last_worker_id, recent_worker_ids, last_message_preview, last_error,
           native_synced, native_sync_detail, cli_commands,
           owner_instance_id, owner_pid, active_worker_id, created_at, updated_at
         ) VALUES (
           ?, ?, ?, ?, ?, ?, ?, ?, ?,
-          ?, ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?,
           ?, ?, ?,
           ?, ?, ?, ?, ?
@@ -622,6 +620,7 @@ export class SessionStore {
           model = excluded.model,
           effort = excluded.effort,
           sandbox = excluded.sandbox,
+          permission_mode = excluded.permission_mode,
           tools = excluded.tools,
           no_mcp = excluded.no_mcp,
           no_extensions = excluded.no_extensions,
@@ -652,6 +651,7 @@ export class SessionStore {
         rec.model ?? null,
         rec.effort ?? null,
         rec.sandbox ?? null,
+        rec.permission_mode ?? null,
         rec.tools ?? null,
         rec.no_mcp ? 1 : 0,
         rec.no_extensions ? 1 : 0,

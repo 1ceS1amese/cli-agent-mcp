@@ -14,6 +14,7 @@ import {
 import { syncCodexSessionName, findPiSessionFile } from "./native-sessions.mjs";
 import { createTerminalStreamBuilder, DiskTerminalStreamCache } from "./terminal-stream.mjs";
 import { launchExternalShell } from "./shell-launcher.mjs";
+import { isSupportedAgent, listAgentIds, listAgentCatalog } from "./adapters/registry.mjs";
 
 const TERMINAL_STATUSES = new Set(["completed", "failed", "stopped", "timed_out"]);
 const MAX_STORED_RUN_FILES = 30;
@@ -300,6 +301,7 @@ export class WorkerManager {
       model: isFreshReset ? worker.model : worker.model ?? existing?.model ?? null,
       effort: isFreshReset ? worker.effort : worker.effort ?? existing?.effort ?? null,
       sandbox: isFreshReset ? worker.sandbox : worker.sandbox ?? existing?.sandbox ?? null,
+      permission_mode: isFreshReset ? worker.permissionMode : worker.permissionMode ?? existing?.permission_mode ?? null,
       tools: isFreshReset ? worker.tools : worker.tools ?? existing?.tools ?? null,
       no_mcp: worker.noMcp,
       no_extensions: worker.noExtensions,
@@ -505,6 +507,42 @@ export class WorkerManager {
     return { args, stdinText: null, promptFilePath };
   }
 
+  _buildAgyArgs({
+    workerId,
+    mode,
+    prompt,
+    model,
+    effort,
+    sandbox,
+    permissionMode,
+    sessionId,
+    timeoutSec,
+    viaWindowsBatch,
+  }) {
+    const args = ["--output-format", "stream-json"];
+    if (mode === "resume" && sessionId) {
+      args.push("--conversation", sessionId);
+    }
+    if (model) args.push("--model", model);
+    if (effort) args.push("--effort", effort);
+    if (permissionMode) args.push("--mode", permissionMode);
+    if (sandbox === "read-only") args.push("--sandbox");
+    const effectiveTimeout = clamp(timeoutSec, 10, 3600, 900);
+    args.push("--print-timeout", `${effectiveTimeout}s`);
+
+    let promptFilePath = null;
+    const mustUsePromptFile =
+      prompt.length > PROMPT_FILE_THRESHOLD || (viaWindowsBatch && CMD_METACHAR_RE.test(prompt));
+    if (mustUsePromptFile) {
+      promptFilePath = path.join(this.runsDir, `${workerId}.prompt.md`);
+      fs.writeFileSync(promptFilePath, prompt, "utf8");
+      args.push("-p", `Read and follow all instructions in ${promptFilePath}`);
+    } else {
+      args.push("-p", prompt);
+    }
+    return { args, stdinText: null, promptFilePath };
+  }
+
   _createSafeWriteStream(filePath, onError) {
     if (!filePath) {
       return {
@@ -558,6 +596,7 @@ export class WorkerManager {
     model,
     effort,
     sandbox,
+    permissionMode,
     tools,
     reviewUncommitted,
     reviewBase,
@@ -570,8 +609,8 @@ export class WorkerManager {
     waitSec,
     parentWorkerId,
   }) {
-    if (agent !== "codex" && agent !== "pi") {
-      throw new Error(`Invalid agent "${agent}". Must be "codex" or "pi".`);
+    if (!isSupportedAgent(agent)) {
+      throw new Error(`Invalid agent "${agent}". Must be one of: ${listAgentIds().join(", ")}.`);
     }
     if (!cwd || typeof cwd !== "string" || !path.isAbsolute(cwd) || !isDir(cwd)) {
       throw new Error(`Invalid cwd "${cwd || ""}". Provide an existing absolute directory path.`);
@@ -622,21 +661,34 @@ export class WorkerManager {
             sessionId,
             ephemeral,
           })
-        : this._buildPiArgs({
-            workerId,
-            mode,
-            prompt,
-            model,
-            effort,
-            tools,
-            sessionId,
-            sessionName,
-            piCreateSessionId,
-            ephemeral,
-            noMcp,
-            noExtensions,
-            viaWindowsBatch,
-          });
+        : agent === "agy"
+          ? this._buildAgyArgs({
+              workerId,
+              mode,
+              prompt,
+              model,
+              effort,
+              sandbox,
+              permissionMode,
+              sessionId,
+              timeoutSec,
+              viaWindowsBatch,
+            })
+          : this._buildPiArgs({
+              workerId,
+              mode,
+              prompt,
+              model,
+              effort,
+              tools,
+              sessionId,
+              sessionName,
+              piCreateSessionId,
+              ephemeral,
+              noMcp,
+              noExtensions,
+              viaWindowsBatch,
+            });
 
     const allArgs = [...runtime.baseArgs, ...cmdSpec.args];
     if (viaWindowsBatch) {
@@ -664,6 +716,7 @@ export class WorkerManager {
           model: model || null,
           effort: effort || null,
           sandbox: sandbox || null,
+          permissionMode: permissionMode || null,
           tools: tools || null,
           noMcp: Boolean(noMcp),
           noExtensions: Boolean(noExtensions),
@@ -679,11 +732,18 @@ export class WorkerManager {
     }
 
     const spawnSpec = buildSpawnCommand(runtime.command, allArgs);
+    const childEnv = { ...process.env };
+    if (agent === "agy") {
+      // Prevent nested agy workers from inheriting caller conversation context variables.
+      delete childEnv.ANTIGRAVITY_CONVERSATION_ID;
+      delete childEnv.ANTIGRAVITY_PROJECT_ID;
+    }
 
     let child;
     try {
       child = spawn(spawnSpec.command, spawnSpec.args, {
         cwd,
+        env: childEnv,
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
         windowsVerbatimArguments: Boolean(spawnSpec.windowsVerbatimArguments),
@@ -725,6 +785,7 @@ export class WorkerManager {
       model: model || null,
       effort: effort || null,
       sandbox: sandbox || null,
+      permissionMode: permissionMode || null,
       tools: tools || null,
       noMcp: Boolean(noMcp),
       noExtensions: Boolean(noExtensions),
@@ -932,6 +993,7 @@ export class WorkerManager {
     let model = params.model ?? null;
     let effort = (params.effort || params.thinking) ?? null;
     let sandbox = params.sandbox ?? null;
+    let permissionMode = params.permission_mode ?? null;
     let tools = params.tools ?? null;
     let noMcp = Boolean(params.no_mcp);
     let noExtensions = Boolean(params.no_extensions);
@@ -954,6 +1016,7 @@ export class WorkerManager {
         model = params.model !== undefined ? params.model : existing.model;
         effort = (params.effort || params.thinking) !== undefined ? (params.effort || params.thinking) : existing.effort;
         sandbox = params.sandbox !== undefined ? params.sandbox : existing.sandbox;
+        permissionMode = params.permission_mode !== undefined ? params.permission_mode : existing.permission_mode;
         tools = params.tools !== undefined ? params.tools : existing.tools;
         noMcp = params.no_mcp !== undefined ? Boolean(params.no_mcp) : existing.no_mcp;
         noExtensions = params.no_extensions !== undefined ? Boolean(params.no_extensions) : existing.no_extensions;
@@ -982,6 +1045,7 @@ export class WorkerManager {
       model,
       effort,
       sandbox,
+      permissionMode,
       tools,
       reviewUncommitted: Boolean(params.review_uncommitted),
       reviewBase: params.review_base,
@@ -1010,6 +1074,7 @@ export class WorkerManager {
     let model = params.model;
     let effort = params.effort || params.thinking;
     let sandbox = params.sandbox;
+    let permissionMode = params.permission_mode;
     let tools = params.tools;
     let noMcp = params.no_mcp;
     let noExtensions = params.no_extensions;
@@ -1088,6 +1153,7 @@ export class WorkerManager {
       model = model ?? prev.model;
       effort = effort ?? prev.effort;
       sandbox = sandbox ?? prev.sandbox;
+      permissionMode = permissionMode ?? prev.permissionMode;
       tools = tools ?? prev.tools;
       noMcp = noMcp ?? prev.noMcp;
       noExtensions = noExtensions ?? prev.noExtensions;
@@ -1131,6 +1197,7 @@ export class WorkerManager {
       model = model ?? record.model;
       effort = effort ?? record.effort;
       sandbox = sandbox ?? record.sandbox;
+      permissionMode = permissionMode ?? record.permission_mode;
       tools = tools ?? record.tools;
       noMcp = noMcp ?? record.no_mcp;
       noExtensions = noExtensions ?? record.no_extensions;
@@ -1150,6 +1217,7 @@ export class WorkerManager {
       model,
       effort,
       sandbox,
+      permissionMode,
       tools,
       skipGitRepoCheck,
       sessionId,
@@ -1200,6 +1268,7 @@ export class WorkerManager {
         status: w.status,
         pid: w.pid,
         cwd: w.cwd,
+        permission_mode: w.permissionMode || null,
         session_id: st.sessionId,
         session_file: w.sessionFile,
         native_synced: w.nativeSynced,
@@ -1431,6 +1500,17 @@ export class WorkerManager {
       if (info.sandbox) parts.push("-s", info.sandbox);
       return parts.join(" ");
     }
+    if (info.agent === "agy") {
+      const parts = ["agy", "--output-format", "stream-json"];
+      if (info.mode === "resume" && info.session_id) {
+        parts.push("--conversation", info.session_id);
+      }
+      if (info.model) parts.push("--model", info.model);
+      if (info.effort) parts.push("--effort", info.effort);
+      if (info.permission_mode) parts.push("--mode", info.permission_mode);
+      if (info.sandbox === "read-only") parts.push("--sandbox");
+      return parts.join(" ");
+    }
     const parts = ["pi"];
     if (info.mode === "resume" && info.session_id) {
       parts.push("--session", info.session_id);
@@ -1622,16 +1702,24 @@ export class WorkerManager {
       }
     }
 
+    const agentSessions = {};
+    for (const id of listAgentIds()) {
+      agentSessions[id] = allSessionsRes.sessions.filter((s) => s.agent === id).length;
+    }
+
     return {
       updated_at: new Date().toISOString(),
       runs_dir: this.runsDir,
       agents: agentsInfo || null,
+      agent_catalog: listAgentCatalog(),
       summary: {
         running_workers: allWorkersRes.running,
         total_workers: allWorkersRes.total,
         total_sessions: allSessionsRes.total,
-        codex_sessions: allSessionsRes.sessions.filter((s) => s.agent === "codex").length,
-        pi_sessions: allSessionsRes.sessions.filter((s) => s.agent === "pi").length,
+        codex_sessions: agentSessions.codex || 0,
+        pi_sessions: agentSessions.pi || 0,
+        agy_sessions: agentSessions.agy || 0,
+        agent_sessions: agentSessions,
       },
       sessions: filteredSessions.slice(0, 50),
       workers: filteredWorkers.slice(0, 30),

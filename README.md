@@ -7,23 +7,26 @@
 
 English | [简体中文](./README.zh-CN.md)
 
-**cli-agent-mcp** is a lightweight, **zero-runtime-dependency** stdio MCP server, interactive side-pane terminal monitor (**MCP App**), and CLI dashboard for orchestrating local **Codex CLI** (`codex`) and **Pi CLI** (`pi`) workers with **persistent named sessions** and native CLI visibility.
+**cli-agent-mcp** is a lightweight, **zero-runtime-dependency** universal stdio MCP server, dual-transport live terminal monitor (**MCP App + Local Web Monitor**), and CLI watcher for orchestrating local **Codex CLI** (`codex`), **Pi CLI** (`pi`), and **Antigravity CLI** (`agy`) workers with **persistent named sessions** across **Codex Desktop, Antigravity, Claude Desktop, Cursor, and Windsurf**.
 
 ---
 
 ## Highlights
 
-- **Zero External Runtime Dependencies**: Runs directly on Node.js `>=22.13` using built-in `node:sqlite`, `node:child_process`, and a prebuilt single-file MCP App bundle (`src/ui/monitor.html`).
+- **Universal Agent Adapter Registry (`src/adapters/registry.mjs`)**:
+  - Built-in first-class adapters for **Codex CLI** (`codex`), **Pi CLI** (`pi`), and **Antigravity CLI** (`agy` via `--output-format stream-json` + `--conversation <id>` + `--mode accept-edits|auto|plan`).
+  - Dynamic agent catalog drives MCP schemas and UI filter chips automatically—adding another CLI agent requires only registering a new adapter.
+- **Zero External Runtime Dependencies**: Runs directly on Node.js `>=22.13` using built-in `node:sqlite`, `node:http`, `node:child_process`, and a prebuilt single-file UI bundle (`src/ui/monitor.html`).
 - **SQLite-Backed Persistent Named Sessions (Multi-Instance Safe)**:
   - Persists named sessions and worker snapshots in `runs/state.sqlite` (`WAL` + `busy_timeout = 5000`).
   - Concurrent MCP server instances share the same SQLite index without overwriting each other, enforce cross-process session locks (`BEGIN IMMEDIATE`), support cross-instance `wait_worker` / `stop_worker`, and automatically reconcile orphaned `running` states after crashes.
-- **Native Visibility in Codex CLI & Pi CLI**:
-  - **Codex CLI**: Syncs `session_name` into `~/.codex/session_index.jsonl` and `~/.codex/state_5.sqlite` so orchestrated runs appear directly in `codex resume`, `codex resume "<session_name>"`, and `codex agents`.
-  - **Pi CLI**: Passes `--session-id <slug>` and `--name <session_name>` on creation and `--session <session_id>` on continuations so sessions appear under their exact name in `pi --resume`.
-- **Interactive Side-Pane Terminal Monitor (MCP App)**:
-  - Exposes `open_monitor` (`ui://cli-agent/monitor.html`) with `aux_pane` and `global` entrypoints.
-  - Features a Windows Terminal / PowerShell 7–style live terminal stream view, single-row scrollable session tabs, live command/tool/thinking/reply streaming (`_monitor_stream`), bottom `PS>` follow-up prompt input (`_monitor_send_prompt`), and one-click external **PowerShell 7 / Windows Terminal** takeover (`_monitor_open_shell`).
-  - Automatically falls back to snapshot event rendering if connected to an older MCP server process.
+- **Native CLI Visibility & Takeover**:
+  - **Codex CLI**: Syncs `session_name` into `~/.codex/session_index.jsonl` and `~/.codex/state_5.sqlite` (`codex resume`, `codex resume "<session_name>"`).
+  - **Pi CLI**: Passes `--session-id <slug>` and `--name <session_name>` (`pi --resume`, `pi --session <id>`).
+  - **Antigravity CLI (`agy`)**: Maps `session_name` to `conversation_id` in `state.sqlite` for deterministic continuation and direct takeover (`agy --conversation <id>` / `agy -r <id>`), while stripping parent `ANTIGRAVITY_CONVERSATION_ID` to avoid cross-session leakage.
+- **Identical Live Terminal Monitor on Every Host (Dual Transport)**:
+  - **Track A — Multi-Host MCP Apps (SEP-1865)**: Declares standard `_meta.ui.resourceUri`, OpenAI/Codex `_meta["openai/outputTemplate"]`, and Antigravity `com.google.antigravity/ui` side-pane entrypoints.
+  - **Track B — Built-in Loopback Web Monitor (`cli-agent-web` / `open_monitor({ open_browser: true })`)**: Zero-dependency `127.0.0.1` HTTP server with random 128-bit token auth, strict Origin checking, and tool allowlisting—serving the **exact same `monitor.html` UI** in any browser for Codex Desktop, Cursor, or terminal workflows.
 - **Standalone Terminal Watcher**:
   - Run `cli-agent-watch` (or `npm run watch`) in any terminal to view the exact same reconciled SQLite state.
 
@@ -35,6 +38,7 @@ English | [简体中文](./README.zh-CN.md)
 - At least one supported local agent CLI installed and signed in:
   - [Codex CLI](https://github.com/openai/codex) (`codex`)
   - [Pi CLI](https://github.com/badlogic/pi-mono) (`pi`)
+  - Google Antigravity CLI (`agy`)
 
 ---
 
@@ -42,14 +46,15 @@ English | [简体中文](./README.zh-CN.md)
 
 ### Option 1: Install from GitHub Release Tarball (Recommended for Global CLI)
 
-Download `cli-agent-mcp-0.4.0.tgz` from the [Releases](https://github.com/1ceS1amese/cli-agent-mcp/releases) page, or install directly via npm:
+Download `cli-agent-mcp-0.5.0.tgz` from the [Releases](https://github.com/1ceS1amese/cli-agent-mcp/releases) page, or install directly via npm:
 
 ```bash
-npm install -g https://github.com/1ceS1amese/cli-agent-mcp/releases/download/v0.4.0/cli-agent-mcp-0.4.0.tgz
+npm install -g https://github.com/1ceS1amese/cli-agent-mcp/releases/download/v0.5.0/cli-agent-mcp-0.5.0.tgz
 ```
 
-This exposes two global commands:
+This exposes three global commands:
 - `cli-agent-mcp` — stdio MCP server entrypoint
+- `cli-agent-web` — local loopback Web Monitor (`cli-agent-web --open`)
 - `cli-agent-watch` — live terminal dashboard
 
 > **Tip**: When installed globally, set `CLI_AGENT_MCP_RUNS_DIR` in your MCP client config (e.g., `~/.cli-agent-mcp/runs`) so persistent SQLite state survives package upgrades.
@@ -68,7 +73,24 @@ No `npm install` is needed to run the MCP server, terminal watcher, or prebuilt 
 
 ## MCP Client Configuration
 
-### Antigravity Desktop / CLI
+### Codex Desktop / Codex CLI (`~/.codex/config.toml`)
+
+```toml
+[mcp_servers.cli-agent]
+command = "cli-agent-mcp"
+# Or with a git clone:
+# command = "node"
+# args = ["/path/to/cli-agent-mcp/src/mcp-server.mjs"]
+
+[mcp_servers.cli-agent.env]
+CLI_AGENT_MCP_RUNS_DIR = "/path/to/your-home/.cli-agent-mcp/runs"
+# Optional: auto-expose a loopback Web Monitor URL on every open_monitor call
+CLI_AGENT_WEB_AUTO = "1"
+```
+
+From Codex Desktop, you can now orchestrate **Antigravity (`agent: "agy"`)**, **Pi (`agent: "pi"`)**, and nested **Codex** workers with named session persistence, and view the identical live terminal monitor either inline (MCP Apps) or via `open_monitor({ open_browser: true })` / `cli-agent-web --open`.
+
+### Antigravity Desktop / CLI, Claude Desktop, Cursor, Windsurf (`mcp_config.json`)
 
 Add to your `mcp_config.json` (or via `agy mcp add`):
 
@@ -163,8 +185,11 @@ cli-agent-watch --runs-dir ~/.cli-agent-mcp/runs --once
 
 - **Codex discovery**: `CODEX_BIN` > newest discovered semver across `PATH`, `WindowsApps/OpenAI.Codex`, and `%LOCALAPPDATA%\OpenAI\Codex\bin`.
 - **Pi discovery**: `PI_LAUNCHER` > `PI_BIN` > `~/.pi/agent/bin/pi-launcher.js` (with `PI_NODE` or `%LOCALAPPDATA%\pi-node\current\node.exe`) > `PATH`.
-- **Storage & UI**:
+- **Antigravity (`agy`) discovery**: `AGY_BIN` > `PATH` > `%LOCALAPPDATA%\agy\bin\agy.exe` / `~/.local/bin/agy`.
+- **Storage, Web Monitor & UI**:
   - `CLI_AGENT_MCP_RUNS_DIR`: override SQLite & log directory (default `./runs`)
+  - `CLI_AGENT_WEB_AUTO=1`: automatically start the embedded loopback Web Monitor on `open_monitor` and return `web_url`
+  - `CLI_AGENT_WEB_PORT`: fixed loopback port for the embedded Web Monitor (default `0`, random free port)
   - `CLI_AGENT_APP_HTML`: override Monitor HTML path for live UI iteration
   - `CLI_AGENT_UI_BUILD_NODE_MODULES`: path to build-only `node_modules` containing `esbuild` and `@modelcontextprotocol/ext-apps` when running `npm run build:ui`
   - `CLI_AGENT_MCP_SKIP_NATIVE_SYNC=1`: disable syncing session names into `~/.codex`

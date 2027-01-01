@@ -4,7 +4,68 @@ import {
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
 
-const app = new App({ name: "cli-agent-monitor", version: "0.4.0" }, {});
+const app = new App({ name: "cli-agent-monitor", version: "0.5.0" }, {});
+
+// Dual transport: MCP Apps postMessage when embedded in a host iframe (Antigravity / Codex Desktop / Claude Desktop),
+// or authenticated loopback HTTP (`/api/tool`) when opened via the built-in Local Web Monitor (`cli-agent-web`).
+const urlParams = new URLSearchParams(window.location.search || "");
+let webMonitorToken = urlParams.get("token") || "";
+const isHttpOrigin = window.location.protocol === "http:" || window.location.protocol === "https:";
+let transportMode = isHttpOrigin && (webMonitorToken || window.parent === window) ? "http" : "mcp-app";
+if (webMonitorToken && window.history?.replaceState) {
+  try {
+    const cleanUrl = `${window.location.pathname}${window.location.hash || ""}`;
+    window.history.replaceState(null, "", cleanUrl);
+  } catch {
+    // ignore in restricted sandbox frames
+  }
+}
+
+async function callTool(name, args = {}) {
+  if (transportMode === "http") {
+    const resp = await fetch("/api/tool", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(webMonitorToken ? { "X-Monitor-Token": webMonitorToken } : {}),
+      },
+      body: JSON.stringify({ name, arguments: args }),
+    });
+    const data = await resp.json().catch(() => ({ isError: true, error: `HTTP ${resp.status}` }));
+    if (!resp.ok && !data?.isError) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: JSON.stringify({ error: data?.error || `HTTP ${resp.status}` }) }],
+        structuredContent: { error: data?.error || `HTTP ${resp.status}` },
+      };
+    }
+    return data;
+  }
+  return app.callServerTool({ name, arguments: args });
+}
+
+const DEFAULT_AGENT_CATALOG = [
+  { id: "codex", name: "Codex", short_label: "CX" },
+  { id: "pi", name: "Pi", short_label: "PI" },
+  { id: "agy", name: "Antigravity", short_label: "AGY" },
+];
+
+function getAgentCatalog(snap = state.snapshot) {
+  if (Array.isArray(snap?.agent_catalog) && snap.agent_catalog.length > 0) {
+    return snap.agent_catalog;
+  }
+  return DEFAULT_AGENT_CATALOG;
+}
+
+function getAgentMeta(agentId) {
+  return (
+    getAgentCatalog().find((a) => a.id === agentId) || {
+      id: agentId || "agent",
+      name: String(agentId || "Agent"),
+      short_label: String(agentId || "AG").slice(0, 3).toUpperCase(),
+    }
+  );
+}
 
 const state = {
   snapshot: null,
@@ -203,7 +264,8 @@ function renderStatusBadge(status) {
 }
 
 function renderAgentPill(agent, short = false) {
-  const label = short ? (agent === "codex" ? "CX" : "PI") : agent === "codex" ? "Codex" : "Pi";
+  const meta = getAgentMeta(agent);
+  const label = short ? meta.short_label : meta.name;
   return `<span class="agent-pill agent-${esc(agent)}">${esc(label)}</span>`;
 }
 
@@ -522,7 +584,7 @@ function buildFallbackStreamFromWorker(detail) {
   if (detail.last_message) {
     push(
       "assistant",
-      `${detail.agent === "codex" ? "Codex" : "Pi"} 最新输出`,
+      `${getAgentMeta(detail.agent).name} 最新输出`,
       String(detail.last_message),
       detail.updated_at || null
     );
@@ -786,7 +848,7 @@ function updateDynamicHeaderParts() {
         <span class="running-hint-text">${
           activeTool
             ? `正在执行: ${esc(activeTool.name)} — ${esc(activeTool.title || "")}`
-            : `${esc(meta.agent === "codex" ? "Codex" : "Pi")} 正在实时执行中…`
+            : `${esc(getAgentMeta(meta.agent).name)} 正在实时执行中…`
         }</span>
       `;
     } else {
@@ -839,8 +901,12 @@ function renderFullShell() {
         <div id="sessionTablist" class="tablist" role="tablist" aria-label="CLI 会话标签页"></div>
         <div class="tabstrip-filters">
           <button type="button" class="chip-mini ${state.agentFilter === "all" ? "active" : ""}" data-action="filter-agent" data-agent="all">全</button>
-          <button type="button" class="chip-mini ${state.agentFilter === "codex" ? "active" : ""}" data-action="filter-agent" data-agent="codex">CX</button>
-          <button type="button" class="chip-mini ${state.agentFilter === "pi" ? "active" : ""}" data-action="filter-agent" data-agent="pi">PI</button>
+          ${getAgentCatalog(snap)
+            .map(
+              (a) =>
+                `<button type="button" class="chip-mini ${state.agentFilter === a.id ? "active" : ""}" data-action="filter-agent" data-agent="${esc(a.id)}" title="${esc(a.name)}">${esc(a.short_label)}</button>`
+            )
+            .join("")}
           <button type="button" class="chip-mini ${state.onlyRunning ? "active" : ""}" data-action="toggle-running" title="仅显示运行中">活</button>
         </div>
       </div>
@@ -976,10 +1042,7 @@ async function sendFollowUpPrompt() {
     } else {
       args.worker_id = meta.worker_id;
     }
-    const res = await app.callServerTool({
-      name: "_monitor_send_prompt",
-      arguments: args,
-    });
+    const res = await callTool("_monitor_send_prompt", args);
     if (res?.isError) {
       const parsedErr = extractStructured(res);
       const errMsg = parsedErr?.error || res.content?.[0]?.text || "续跑失败";
@@ -1018,13 +1081,10 @@ async function fetchStream({ full = false } = {}) {
   state.busyStream = true;
   try {
     const afterSeq = full || state.termWorkerId !== wid ? 0 : state.termNextSeq;
-    const res = await app.callServerTool({
-      name: "_monitor_stream",
-      arguments: {
-        worker_id: wid,
-        after_seq: afterSeq,
-        limit: full ? 200 : 120,
-      },
+    const res = await callTool("_monitor_stream", {
+      worker_id: wid,
+      after_seq: afterSeq,
+      limit: full ? 200 : 120,
     });
     if (seq !== state.streamReqSeq) return;
     if (res?.isError) {
@@ -1105,10 +1165,7 @@ async function fetchSnapshot({ refreshAgents = false, manual = false, force = fa
     if (state.agentFilter !== "all") args.agent = state.agentFilter;
     if (state.onlyRunning) args.only_running = true;
     if (refreshAgents) args.refresh_agents = true;
-    const res = await app.callServerTool({
-      name: "_monitor_snapshot",
-      arguments: args,
-    });
+    const res = await callTool("_monitor_snapshot", args);
     if (seq !== state.snapshotSeq) return;
     const parsed = extractStructured(res);
     if (parsed) {
@@ -1340,10 +1397,7 @@ document.addEventListener("click", async (event) => {
       if (el.dataset.agent) args.agent = el.dataset.agent;
     }
     try {
-      const res = await app.callServerTool({
-        name: "_monitor_open_shell",
-        arguments: args,
-      });
+      const res = await callTool("_monitor_open_shell", args);
       if (res?.isError) {
         const parsedErr = extractStructured(res);
         const errMsg = parsedErr?.error || res.content?.[0]?.text || "打开失败";
@@ -1363,7 +1417,7 @@ document.addEventListener("click", async (event) => {
     const wid = el.dataset.worker || state.selectedWorkerId;
     if (!wid) return;
     try {
-      const res = await app.callServerTool({ name: "stop_worker", arguments: { worker_id: wid } });
+      const res = await callTool("stop_worker", { worker_id: wid });
       if (res?.isError) {
         const parsedErr = extractStructured(res);
         throw new Error(parsedErr?.error || res.content?.[0]?.text || "终止请求被拒绝");
@@ -1433,13 +1487,21 @@ app.onhostcontextchanged = (ctx) => {
 };
 
 async function init() {
-  try {
-    await app.connect();
-    const ctx = app.getHostContext();
-    if (ctx?.theme) applyDocumentTheme(ctx.theme);
-    if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
-  } catch (err) {
-    console.error("MCP App connect error:", err);
+  if (transportMode === "mcp-app") {
+    try {
+      await app.connect();
+      const ctx = app.getHostContext();
+      if (ctx?.theme) applyDocumentTheme(ctx.theme);
+      if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+    } catch (err) {
+      console.error("MCP App connect error:", err);
+      if (isHttpOrigin) {
+        transportMode = "http";
+      }
+    }
+  } else {
+    // Standalone loopback Web Monitor defaults to crisp dark theme matching Windows Terminal.
+    document.documentElement.dataset.theme = "dark";
   }
   await fetchSnapshot({ force: true });
   schedulePolling();

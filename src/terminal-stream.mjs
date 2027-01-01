@@ -454,6 +454,176 @@ export function createTerminalStreamBuilder(agent) {
     }
   }
 
+  function feedAgyEvent(ev) {
+    const evType = ev.event || ev.type;
+
+    if (evType === "init") {
+      const cid = ev.conversation_id || "?";
+      const pm = ev.init?.permission_mode ? ` · mode=${ev.init.permission_mode}` : "";
+      push({
+        kind: "system",
+        title: `Antigravity session started · ${cid}${pm}`,
+      });
+      return;
+    }
+
+    if (evType === "step_update" && ev.step_update && typeof ev.step_update === "object") {
+      const su = ev.step_update;
+      const stepType = su.step_type || "";
+      const stepState = su.state || "";
+      const stepKey = `agy-step-${su.step_index ?? seq}`;
+
+      if (stepType === "user_input") {
+        if (stepState === "DONE") {
+          turns += 1;
+          liveThinking = "";
+          liveText = "";
+          push({ kind: "turn", title: `Turn #${turns}` });
+        }
+        return;
+      }
+
+      if (stepType === "tool") {
+        const toolName = su.tool_name || su.tool_info?.name || "tool";
+        const params = su.tool_info?.parameters || {};
+        const cmdText = params.CommandLine || params.command || "";
+        const isShell = toolName === "run_command" || toolName === "send_command_input";
+        const isFile =
+          toolName === "edit_file" ||
+          toolName === "write_file" ||
+          toolName === "multi_replace_file_content" ||
+          toolName === "sed_file";
+        const title = isShell
+          ? compactOneLine(cmdText || toolName, 220)
+          : formatToolTitle(toolName, {
+              path: params.Path || params.TargetFile || params.DirectoryPath || params.SearchPath,
+              pattern: params.Query || params.Pattern,
+              command: cmdText,
+            });
+
+        if (stepState === "ACTIVE") {
+          activeTools.set(stepKey, {
+            id: stepKey,
+            name: toolName,
+            title,
+            startedAt: Date.now(),
+            partial: "",
+          });
+          push({
+            kind: isShell ? "cmd_start" : "tool_start",
+            title,
+            meta: { toolName },
+          });
+          return;
+        }
+
+        if (stepState === "DONE" || stepState === "ERROR" || stepState === "CANCELLED") {
+          const prev = activeTools.get(stepKey);
+          const durationMs =
+            typeof su.duration_seconds === "number"
+              ? Math.round(su.duration_seconds * 1000)
+              : prev
+                ? Date.now() - prev.startedAt
+                : null;
+          activeTools.delete(stepKey);
+
+          const isErr = stepState === "ERROR" || Boolean(su.tool_info?.error);
+          const errText = su.tool_info?.error
+            ? `${su.tool_info.error.type || "ERROR"}: ${su.tool_info.error.message || ""}`.trim()
+            : "";
+          const outRaw =
+            typeof su.tool_info?.output === "string"
+              ? su.tool_info.output
+              : su.tool_info?.output != null
+                ? JSON.stringify(su.tool_info.output, null, 2)
+                : "";
+          const body = clipText(errText || outRaw, MAX_BODY_CHARS);
+
+          push({
+            kind: isShell ? "cmd_done" : isFile ? "file_change" : "tool_done",
+            title: prev?.title || title,
+            body,
+            meta: {
+              toolName,
+              isError: isErr,
+              durationMs,
+              outputChars: (errText || outRaw).length,
+              collapsedByDefault: !isErr && body.length > 600,
+            },
+          });
+        }
+        return;
+      }
+
+      if (stepType === "agent_response") {
+        if (typeof su.thinking_delta === "string" && su.thinking_delta) {
+          liveThinking += su.thinking_delta;
+        }
+        if (typeof su.text_delta === "string" && su.text_delta) {
+          liveText += su.text_delta;
+        }
+        if (stepState === "DONE") {
+          if (liveThinking.trim()) {
+            push({
+              kind: "thinking",
+              title: "Antigravity 思考",
+              body: clipText(liveThinking.trim(), MAX_THINKING_CHARS),
+            });
+          }
+          if (liveText.trim()) {
+            push({
+              kind: "assistant",
+              title: "Antigravity 回复",
+              body: clipText(liveText.trim(), MAX_ASSISTANT_CHARS),
+            });
+          }
+          liveThinking = "";
+          liveText = "";
+        }
+        return;
+      }
+
+      if (stepType === "error") {
+        push({
+          kind: "error",
+          title: "Antigravity 错误",
+          body: clipText(su.error || su.message || "Unknown step error", 2000),
+        });
+      }
+      return;
+    }
+
+    if (evType === "result" && ev.result && typeof ev.result === "object") {
+      const r = ev.result;
+      const status = String(r.status || "").toUpperCase();
+      if (status && status !== "SUCCESS" && status !== "OK" && status !== "COMPLETED") {
+        push({
+          kind: "error",
+          title: `Antigravity 异常结束 (${r.status})`,
+          body: clipText(r.error || r.message || "", 2000),
+        });
+        return;
+      }
+      const usage = r.usage;
+      const usageSummary = usage
+        ? ` · in=${usage.input_tokens ?? 0} out=${usage.output_tokens ?? 0}${usage.thinking_tokens ? ` think=${usage.thinking_tokens}` : ""}`
+        : "";
+      push({
+        kind: "turn_done",
+        title: `Turn 完成${usageSummary}`,
+      });
+      return;
+    }
+
+    if (evType === "error") {
+      push({
+        kind: "error",
+        title: "Antigravity 错误",
+        body: clipText(ev.message || ev.error?.message || String(ev.error || "Unknown error"), 2000),
+      });
+    }
+  }
+
   return {
     feedJsonLine(line) {
       if (!line) return;
@@ -466,6 +636,7 @@ export function createTerminalStreamBuilder(agent) {
       }
       if (!parsed || typeof parsed !== "object") return;
       if (agent === "codex") feedCodexEvent(parsed);
+      else if (agent === "agy") feedAgyEvent(parsed);
       else feedPiEvent(parsed);
     },
     feedStderrLine(line) {

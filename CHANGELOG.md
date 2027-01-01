@@ -2,6 +2,17 @@
 
 All notable changes to `cli-agent-mcp` are documented in this file.
 
+## [0.5.0] - 2027-01-01
+
+### Added
+- **Universal Agent Adapter Registry (`src/adapters/registry.mjs`)**: Decoupled runtime discovery, CLI command builders, takeover specs, MCP schemas, and frontend filter chips into a unified adapter catalog.
+- **Antigravity CLI (`agy`) First-Class Support**:
+  - Full `agy --output-format stream-json` NDJSON parser (`init`, `step_update` `user_input`/`tool`/`agent_response`, `result`, `error`) and live terminal stream renderer.
+  - Persistent named session mapping (`session_name ↔ conversation_id`), `--conversation <id>` continuation, `permission_mode` (`accept-edits | auto | plan`) persistence & inheritance, `--sandbox` support, PowerShell 7 takeover (`agy --conversation <id>`), and parent `ANTIGRAVITY_CONVERSATION_ID` sanitization.
+- **Multi-Host Deployment & Dual-Transport Monitor (`src/web-monitor.mjs`, `cli-agent-web`)**:
+  - Added OpenAI/Codex MCP Apps metadata (`openai/outputTemplate`, `openai/widgetAccessible`, `openai/resultCanProduceWidget`) alongside standard SEP-1865 `ui://` and Antigravity side-pane entrypoints.
+  - Added zero-dependency loopback **Local Web Monitor** (`http://127.0.0.1:<port>`) with 128-bit random token authentication, strict Origin checks, and tool allowlisting—reusing the exact same `src/ui/monitor.html` bundle over an automatic MCP Apps / HTTP dual transport (`open_monitor({ start_web: true, open_browser: true })` or standalone `cli-agent-web --open`).
+
 ## [0.4.0] - 2026-12-31
 
 ### Added

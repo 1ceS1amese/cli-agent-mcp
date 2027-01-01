@@ -371,6 +371,126 @@ export function createAgentTracker(agent) {
     }
   }
 
+  function handleAgyEvent(ev) {
+    const evType = ev.event || ev.type;
+    const convId = ev.conversation_id || ev.step_update?.conversation_id || ev.result?.conversation_id;
+    if (convId && !state.sessionId) {
+      state.sessionId = convId;
+    }
+
+    if (evType === "init") {
+      const mode = ev.init?.permission_mode ? ` mode=${ev.init.permission_mode}` : "";
+      recordEvent("init", `conversation=${convId || "?"}${mode}`);
+      return;
+    }
+
+    if (evType === "step_update" && ev.step_update && typeof ev.step_update === "object") {
+      const su = ev.step_update;
+      const stepType = su.step_type || "";
+      const stepState = su.state || "";
+      const stepKey = `agy-step-${su.step_index ?? state.eventCount}`;
+
+      if (stepType === "user_input") {
+        if (stepState === "DONE") {
+          state.turns += 1;
+          state.streamingText = "";
+          state.hasAuthoritativeMessage = false;
+          recordEvent("turn.started", `turn #${state.turns}`);
+        }
+        return;
+      }
+
+      if (stepType === "tool") {
+        const toolName = su.tool_name || su.tool_info?.name || "tool";
+        const toolParams = su.tool_info?.parameters || {};
+        const summary = summarizeToolArgs(toolName, toolParams);
+        if (stepState === "ACTIVE") {
+          state.activeTools.set(stepKey, {
+            id: stepKey,
+            name: toolName,
+            summary,
+            startedAt: Date.now(),
+          });
+          recordEvent("tool.start", `${toolName}${summary ? `: ${summary}` : ""}`);
+        } else if (stepState === "DONE" || stepState === "ERROR" || stepState === "CANCELLED") {
+          const active = state.activeTools.get(stepKey);
+          const durationMs =
+            typeof su.duration_seconds === "number"
+              ? Math.round(su.duration_seconds * 1000)
+              : active
+                ? Date.now() - active.startedAt
+                : null;
+          state.activeTools.delete(stepKey);
+          const isError = stepState === "ERROR" || Boolean(su.tool_info?.error);
+          recordCompletedTool({
+            name: toolName,
+            summary: summary || active?.summary || "",
+            isError,
+            durationMs,
+          });
+          const errDetail = su.tool_info?.error?.message ? ` (${truncate(su.tool_info.error.message, 80)})` : "";
+          recordEvent("tool.end", `${toolName}${isError ? " [error]" : " [ok]"}${errDetail}`);
+        }
+        return;
+      }
+
+      if (stepType === "agent_response") {
+        if (typeof su.text_delta === "string" && su.text_delta.length > 0) {
+          state.streamingText += su.text_delta;
+        }
+        if (stepState === "DONE") {
+          if (state.streamingText.trim()) {
+            state.lastAssistantMessage = state.streamingText;
+            state.hasAuthoritativeMessage = true;
+            recordEvent("assistant.message", truncate(state.streamingText.trim(), 160));
+          }
+          state.streamingText = "";
+          if (su.usage && typeof su.usage === "object") {
+            state.usage = su.usage;
+          }
+        }
+        return;
+      }
+
+      if (stepType === "error") {
+        state.errorMessage = su.error || su.message || "Antigravity step error";
+        recordEvent("error", truncate(state.errorMessage, 200));
+      }
+      return;
+    }
+
+    if (evType === "result" && ev.result && typeof ev.result === "object") {
+      const r = ev.result;
+      if (r.conversation_id) state.sessionId = r.conversation_id;
+      if (typeof r.num_turns === "number" && r.num_turns > state.turns) {
+        state.turns = r.num_turns;
+      }
+      if (r.usage && typeof r.usage === "object") {
+        state.usage = r.usage;
+      }
+      const status = String(r.status || "").toUpperCase();
+      if (status && status !== "SUCCESS" && status !== "OK" && status !== "COMPLETED") {
+        state.errorMessage = r.error || r.message || `Antigravity finished with status=${r.status}`;
+        state.settled = true;
+        recordEvent("result.error", truncate(state.errorMessage, 200));
+        return;
+      }
+      if (typeof r.response === "string" && r.response.trim()) {
+        state.lastAssistantMessage = r.response;
+        state.hasAuthoritativeMessage = true;
+      }
+      state.streamingText = "";
+      state.settled = true;
+      recordEvent("result.ok", `turns=${state.turns}`);
+      return;
+    }
+
+    if (evType === "error") {
+      state.errorMessage = ev.message || ev.error?.message || ev.error || "Antigravity error";
+      recordEvent("error", truncate(state.errorMessage, 200));
+    }
+  }
+
   return {
     state,
     feedLine(line) {
@@ -386,6 +506,8 @@ export function createAgentTracker(agent) {
       if (!parsed || typeof parsed !== "object") return;
       if (agent === "codex") {
         handleCodexEvent(parsed);
+      } else if (agent === "agy") {
+        handleAgyEvent(parsed);
       } else {
         handlePiEvent(parsed);
       }

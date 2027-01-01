@@ -6,6 +6,8 @@ import { inspectAgents } from "./runtime.mjs";
 import { createLfLineSplitter } from "./parsers.mjs";
 import { WorkerManager } from "./worker-manager.mjs";
 import { validateSessionName } from "./session-store.mjs";
+import { listAgentIds } from "./adapters/registry.mjs";
+import { WebMonitorServer, openUrlInBrowser } from "./web-monitor.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, "..");
@@ -23,14 +25,16 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set([
 
 const SERVER_INFO = {
   name: "cli-agent-mcp",
-  version: "0.4.0",
+  version: "0.5.0",
 };
 
+const AGENT_IDS = listAgentIds();
+
 const SERVER_INSTRUCTIONS =
-  "Orchestrate and monitor local Codex CLI (`codex`) and Pi CLI (`pi`) workers with persistent named sessions. " +
-  "CRITICAL NAMING RULE: Whenever starting persistent work (`ephemeral !== true`), you MUST provide an independent, descriptive `session_name` derived from the user's design requirement or feature/module (e.g. 'deckterm-ssh-core', 'auth-token-refactor', 'fix-524-timeout') so the user can recognize and take over the session directly in Codex CLI (`codex resume`) and Pi CLI (`pi --resume`). " +
-  "SESSION CONTINUITY: Calling `start_worker` or `resume_worker` again with the same `(agent, session_name)` automatically continues the SAME underlying Codex/Pi session (persisted on disk across MCP restarts) rather than spawning an orphaned new session. Do NOT invent a new `session_name` for follow-up fixes on the same requirement. " +
-  "VISIBILITY: Call `open_monitor` to surface live progress and session takeover commands in Antigravity's side pane, or remind the user they can watch in a terminal via `npm run watch`.";
+  "Orchestrate and monitor local CLI agents (`codex` for Codex CLI, `pi` for Pi CLI, `agy` for Antigravity CLI) with persistent named sessions across any MCP host (Antigravity, Codex Desktop, Claude Desktop, Cursor, Windsurf). " +
+  "CRITICAL NAMING RULE: Whenever starting persistent work (`ephemeral !== true`), you MUST provide an independent, descriptive `session_name` derived from the user's design requirement or feature/module (e.g. 'auth-token-refactor', 'ui-theme-system', 'fix-524-timeout') so the user can recognize and take over the session directly in Codex CLI (`codex resume`), Pi CLI (`pi --resume`), or Antigravity CLI (`agy --conversation <id>`). " +
+  "SESSION CONTINUITY: Calling `start_worker` or `resume_worker` again with the same `(agent, session_name)` automatically continues the SAME underlying CLI session (persisted in SQLite across MCP restarts) rather than spawning an orphaned new session. Do NOT invent a new `session_name` for follow-up fixes on the same requirement. " +
+  "VISIBILITY: Call `open_monitor` to open the live terminal stream monitor in MCP Apps–capable hosts (Antigravity, Codex Desktop, Claude Desktop), pass `open_browser: true` / `start_web: true` for a local loopback Web Monitor URL in any browser, or run `cli-agent-watch` / `cli-agent-web --open` in a terminal.";
 
 const SAFE_EFFORT_RE = /^[a-zA-Z0-9_-]{1,24}$/;
 const SAFE_MODEL_RE = /^[A-Za-z0-9._:/@+-]{1,128}$/;
@@ -40,6 +44,9 @@ const SAFE_TOOLS_RE = /^[A-Za-z0-9_,*+-]{1,256}$/;
 
 const MONITOR_PANE_META = {
   ui: { resourceUri: APP_URI },
+  "openai/outputTemplate": APP_URI,
+  "openai/widgetAccessible": true,
+  "openai/resultCanProduceWidget": true,
   "com.google.antigravity/ui": {
     entrypoints: [
       { type: "aux_pane", title: "CLI Agent 监控", hideFloatingComposer: true },
@@ -56,7 +63,7 @@ const TOOLS = [
   {
     name: "list_agents",
     description:
-      "Check local Codex CLI and Pi CLI availability, resolved executable paths, versions, and supported modes.",
+      "Check local CLI agent availability (`codex`, `pi`, `agy` / Antigravity), resolved executable paths, versions, and supported capabilities.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -66,16 +73,16 @@ const TOOLS = [
   {
     name: "start_worker",
     description:
-      "Launch or continue a Codex CLI (`codex exec`) or Pi CLI (`pi --mode json -p`) worker in an absolute working directory. " +
-      "IMPORTANT: For all non-ephemeral work, you MUST assign an independent `session_name` derived from the design requirement (e.g. 'deckterm-ssh-core', 'login-refactor') for user identification in Codex/Pi CLI. " +
+      "Launch or continue a local CLI agent worker (`codex`, `pi`, or `agy` / Antigravity) in an absolute working directory. " +
+      "IMPORTANT: For all non-ephemeral work, you MUST assign an independent `session_name` derived from the design requirement (e.g. 'auth-token-refactor', 'ui-theme-system') for user identification. " +
       "Calling start_worker again with the same `(agent, session_name)` automatically continues that exact persisted session instead of creating a new one (unless `new_session: true`).",
     inputSchema: {
       type: "object",
       properties: {
         agent: {
           type: "string",
-          enum: ["codex", "pi"],
-          description: "Which CLI agent to run.",
+          enum: AGENT_IDS,
+          description: "Which CLI agent adapter to run (`codex`, `pi`, or `agy`).",
         },
         cwd: {
           type: "string",
@@ -110,7 +117,12 @@ const TOOLS = [
         sandbox: {
           type: "string",
           enum: ["read-only", "workspace-write", "danger-full-access"],
-          description: "Codex only: override sandbox policy (-s).",
+          description: "Codex (-s) or Antigravity (read-only enables --sandbox) sandbox policy.",
+        },
+        permission_mode: {
+          type: "string",
+          enum: ["accept-edits", "auto", "plan"],
+          description: "Antigravity (`agy`) only: execution permission mode (--mode).",
         },
         tools: {
           type: "string",
@@ -178,8 +190,8 @@ const TOOLS = [
         },
         agent: {
           type: "string",
-          enum: ["codex", "pi"],
-          description: "Required when session_id is passed directly or when the same session_name exists on both codex and pi.",
+          enum: AGENT_IDS,
+          description: "Required when session_id is passed directly or when the same session_name exists on multiple agents.",
         },
         session_id: {
           type: "string",
@@ -204,7 +216,12 @@ const TOOLS = [
         sandbox: {
           type: "string",
           enum: ["read-only", "workspace-write", "danger-full-access"],
-          description: "Codex only: optional sandbox policy override.",
+          description: "Codex or Antigravity: optional sandbox policy override.",
+        },
+        permission_mode: {
+          type: "string",
+          enum: ["accept-edits", "auto", "plan"],
+          description: "Antigravity (`agy`) only: optional --mode override.",
         },
         tools: {
           type: "string",
@@ -299,7 +316,7 @@ const TOOLS = [
         },
         agent: {
           type: "string",
-          enum: ["codex", "pi"],
+          enum: AGENT_IDS,
           description: "Optional agent filter.",
         },
         session_name: {
@@ -323,7 +340,7 @@ const TOOLS = [
       properties: {
         agent: {
           type: "string",
-          enum: ["codex", "pi"],
+          enum: AGENT_IDS,
           description: "Optional agent filter.",
         },
         status: {
@@ -356,7 +373,7 @@ const TOOLS = [
         },
         agent: {
           type: "string",
-          enum: ["codex", "pi"],
+          enum: AGENT_IDS,
           description: "Required only if both codex and pi have a session with this name.",
         },
       },
@@ -383,7 +400,7 @@ const TOOLS = [
     name: "open_monitor",
     title: "CLI Agent 监控",
     description:
-      "Open or refresh the interactive CLI Agent Monitor in Antigravity's side pane to inspect live Codex/Pi worker progress, active tools, named session continuity, and copyable CLI resume commands.",
+      "Open or refresh the interactive CLI Agent Monitor (MCP App in Antigravity / Codex Desktop / Claude Desktop, or local loopback Web Monitor via `start_web: true` / `open_browser: true`) to inspect live Codex/Pi/Antigravity worker progress, terminal streams, and takeover commands.",
     inputSchema: {
       type: "object",
       properties: {
@@ -397,8 +414,16 @@ const TOOLS = [
         },
         agent: {
           type: "string",
-          enum: ["codex", "pi"],
+          enum: AGENT_IDS,
           description: "Optional agent filter.",
+        },
+        start_web: {
+          type: "boolean",
+          description: "Start (or reuse) the built-in loopback Web Monitor server (`http://127.0.0.1:<port>`) and include `web_url` in the response for hosts without inline MCP Apps support.",
+        },
+        open_browser: {
+          type: "boolean",
+          description: "Start the built-in loopback Web Monitor and open it in the default browser (implies `start_web: true`).",
         },
       },
       additionalProperties: false,
@@ -413,7 +438,7 @@ const TOOLS = [
       properties: {
         session_name: { type: "string" },
         worker_id: { type: "string" },
-        agent: { type: "string", enum: ["codex", "pi"] },
+        agent: { type: "string", enum: AGENT_IDS },
         only_running: { type: "boolean" },
         refresh_agents: { type: "boolean" },
       },
@@ -444,7 +469,7 @@ const TOOLS = [
       properties: {
         worker_id: { type: "string" },
         session_name: { type: "string" },
-        agent: { type: "string", enum: ["codex", "pi"] },
+        agent: { type: "string", enum: AGENT_IDS },
         mode: { type: "string", enum: ["resume", "shell", "watch"] },
         dry_run: { type: "boolean" },
       },
@@ -460,7 +485,7 @@ const TOOLS = [
       properties: {
         worker_id: { type: "string" },
         session_name: { type: "string" },
-        agent: { type: "string", enum: ["codex", "pi"] },
+        agent: { type: "string", enum: AGENT_IDS },
         prompt: { type: "string" },
       },
       required: ["prompt"],
@@ -593,6 +618,17 @@ function validateToolArgs(toolName, rawArgs) {
 
 const manager = new WorkerManager(RUNS_DIR);
 let cachedAgentsInfo = null;
+let embeddedWebMonitor = null;
+
+async function ensureEmbeddedWebMonitor() {
+  if (!embeddedWebMonitor) {
+    embeddedWebMonitor = new WebMonitorServer({
+      handleToolCall: (name, args) => handleToolCall(name, args),
+      port: Number(process.env.CLI_AGENT_WEB_PORT) || 0,
+    });
+  }
+  return embeddedWebMonitor.start();
+}
 let cachedAgentsAt = 0;
 
 function getCachedAgentsInfo(forceRefresh = false) {
@@ -644,8 +680,23 @@ async function handleToolCall(name, args) {
         agent: validated.agent,
         agentsInfo: getCachedAgentsInfo(false),
       });
+      const shouldStartWeb =
+        Boolean(validated.start_web) ||
+        Boolean(validated.open_browser) ||
+        process.env.CLI_AGENT_WEB_AUTO === "1";
+      let webInfo = null;
+      if (shouldStartWeb) {
+        webInfo = await ensureEmbeddedWebMonitor();
+        snapshot.web_url = webInfo.url;
+        if (validated.open_browser) {
+          openUrlInBrowser(webInfo.url);
+        }
+      } else if (embeddedWebMonitor?.url) {
+        snapshot.web_url = embeddedWebMonitor.url;
+      }
       const summaryLines = [
         `CLI Agent Monitor — running: ${snapshot.summary.running_workers}, workers: ${snapshot.summary.total_workers}, named sessions: ${snapshot.summary.total_sessions}`,
+        ...(snapshot.web_url ? [`Web Monitor: ${snapshot.web_url}`] : []),
         ...snapshot.sessions.slice(0, 8).map(
           (s) =>
             `- [${s.agent}] ${s.session_name} (${s.status}, runs=${s.run_count})${
@@ -657,6 +708,10 @@ async function handleToolCall(name, args) {
         output: snapshot,
         textOverride: summaryLines.join("\n"),
         includeStructured: true,
+        metaOverride: {
+          ui: { resourceUri: APP_URI },
+          "openai/outputTemplate": APP_URI,
+        },
       };
     }
     case "_monitor_snapshot": {
@@ -779,7 +834,7 @@ async function processSingleMessage(msg) {
                   name: "CLI Agent Monitor",
                   description: "Interactive monitor for Codex CLI and Pi CLI named sessions and live worker progress.",
                   mimeType: APP_MIME_TYPE,
-                  _meta: { ui: { prefersBorder: false } },
+                  _meta: { ui: { prefersBorder: false }, "openai/widgetPrefersBorder": false },
                 },
               ],
             },
@@ -805,7 +860,7 @@ async function processSingleMessage(msg) {
               uri: APP_URI,
               mimeType: APP_MIME_TYPE,
               text: loadMonitorHtml(),
-              _meta: { ui: { prefersBorder: false } },
+              _meta: { ui: { prefersBorder: false }, "openai/widgetPrefersBorder": false },
             },
           ],
         },
@@ -816,7 +871,7 @@ async function processSingleMessage(msg) {
       const toolName = params?.name;
       const toolArgs = params?.arguments;
       try {
-        const { output, textOverride, includeStructured } = await handleToolCall(toolName, toolArgs);
+        const { output, textOverride, includeStructured, metaOverride } = await handleToolCall(toolName, toolArgs);
         if (isNotification) return null;
         return {
           jsonrpc: "2.0",
@@ -824,6 +879,7 @@ async function processSingleMessage(msg) {
           result: {
             content: [{ type: "text", text: textOverride ?? JSON.stringify(output, null, 2) }],
             ...(includeStructured ? { structuredContent: output } : {}),
+            ...(metaOverride ? { _meta: metaOverride } : {}),
             isError: false,
           },
         };
@@ -876,16 +932,20 @@ const inputSplitter = createLfLineSplitter((line) => {
   handlePayload(parsed);
 });
 
+function shutdownServer() {
+  embeddedWebMonitor?.close();
+  manager.stopAll();
+  process.exit(0);
+}
+
 process.stdin.on("data", (chunk) => inputSplitter.push(chunk));
 process.stdin.on("end", () => {
   inputSplitter.end();
-  manager.stopAll();
-  process.exit(0);
+  shutdownServer();
 });
 
 for (const sig of ["SIGINT", "SIGTERM"]) {
   process.on(sig, () => {
-    manager.stopAll();
-    process.exit(0);
+    shutdownServer();
   });
 }
