@@ -87,6 +87,13 @@ CLI_AGENT_WEB_AUTO = "1"
 
 在 Codex Desktop 中即可直接调用 `agent: "agy"`（Antigravity CLI）与 `agent: "pi"`，并通过 MCP Apps 内嵌面板或 `open_monitor({ open_browser: true })` / `cli-agent-web --open` 打开同款实时终端监控面板。
 
+#### 配套 Codex 提示词规则与 Skill 模板
+
+仓库已在 [`examples/codex/`](./examples/codex) 下内置与 Antigravity 对称的 Codex 编排提示词与技能模板：
+- **全局 / 项目规则提示词**：将 [`examples/codex/AGENTS.zh-CN.md`](./examples/codex/AGENTS.zh-CN.md)（或英文版 [`examples/codex/AGENTS.md`](./examples/codex/AGENTS.md)）追加到 `~/.codex/AGENTS.md`（或项目根目录 `AGENTS.md`）。
+- **Codex Skill 模板**：将 [`examples/codex/skills/cli-agent-orchestrator`](./examples/codex/skills/cli-agent-orchestrator) 复制到 `~/.codex/skills/cli-agent-orchestrator`。
+- **配置片段参考**：[`examples/codex/config.toml.example`](./examples/codex/config.toml.example)。
+
 ### Antigravity Desktop / CLI（同样适用于 Claude Desktop / Cursor / Windsurf）
 
 在 `mcp_config.json` 中添加：

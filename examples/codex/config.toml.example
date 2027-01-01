@@ -1,0 +1,22 @@
+# Copy this section into ~/.codex/config.toml to register cli-agent-mcp in Codex Desktop / Codex CLI.
+
+[mcp_servers.cli-agent]
+# Option A: after `npm install -g <release-tgz>`
+command = "cli-agent-mcp"
+
+# Option B: direct run from a local git clone (zero npm install required)
+# command = "node"
+# args = ["/path/to/cli-agent-mcp/src/mcp-server.mjs"]
+
+[mcp_servers.cli-agent.env]
+# Recommended for global installs so persistent SQLite state survives package upgrades:
+CLI_AGENT_MCP_RUNS_DIR = "/path/to/your-home/.cli-agent-mcp/runs"
+
+# Automatically start the loopback Web Monitor (`http://127.0.0.1:<port>/?token=...`)
+# whenever `open_monitor` is called (ideal if inline MCP App rendering is unavailable):
+CLI_AGENT_WEB_AUTO = "1"
+
+# Optional overrides if binaries are not on PATH:
+# AGY_BIN = "/path/to/agy"
+# PI_BIN = "/path/to/pi"
+# CODEX_BIN = "/path/to/codex"

@@ -90,6 +90,13 @@ CLI_AGENT_WEB_AUTO = "1"
 
 From Codex Desktop, you can now orchestrate **Antigravity (`agent: "agy"`)**, **Pi (`agent: "pi"`)**, and nested **Codex** workers with named session persistence, and view the identical live terminal monitor either inline (MCP Apps) or via `open_monitor({ open_browser: true })` / `cli-agent-web --open`.
 
+#### Companion Codex Prompt Rules & Skill Templates
+
+To teach Codex Desktop / Codex CLI the same requirement-based `session_name`, session reuse, and live monitor workflow, ready-to-use templates are included under [`examples/codex/`](./examples/codex):
+- **Global / Project Instructions**: append [`examples/codex/AGENTS.md`](./examples/codex/AGENTS.md) (or Chinese version [`examples/codex/AGENTS.zh-CN.md`](./examples/codex/AGENTS.zh-CN.md)) into `~/.codex/AGENTS.md` (or your project's `AGENTS.md`).
+- **Codex Skill**: copy [`examples/codex/skills/cli-agent-orchestrator`](./examples/codex/skills/cli-agent-orchestrator) into `~/.codex/skills/cli-agent-orchestrator`.
+- **Config snippet**: [`examples/codex/config.toml.example`](./examples/codex/config.toml.example).
+
 ### Antigravity Desktop / CLI, Claude Desktop, Cursor, Windsurf (`mcp_config.json`)
 
 Add to your `mcp_config.json` (or via `agy mcp add`):

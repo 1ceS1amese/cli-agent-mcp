@@ -1,8 +1,8 @@
 {
   "name": "cli-agent-guide",
   "displayName": "CLI Agent Session Guide",
-  "version": "0.4.0",
-  "description": "Always-on Antigravity rules for naming, reusing, and monitoring Codex CLI and Pi CLI sessions through the cli-agent MCP server.",
+  "version": "0.5.0",
+  "description": "Always-on Antigravity rules for naming, reusing, and monitoring Codex CLI, Pi CLI, and Antigravity CLI sessions through the cli-agent MCP server.",
   "suggestedPrompts": [
     "列出当前所有 Codex 和 Pi 的命名会话及 CLI 接管命令",
     "打开 CLI Agent 监控侧边面板查看实时进展",
