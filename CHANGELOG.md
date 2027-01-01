@@ -2,6 +2,15 @@
 
 All notable changes to `cli-agent-mcp` are documented in this file.
 
+## [0.5.1] - 2027-01-01
+
+### Fixed
+- **P1 — Cross-instance delete & recreate session isolation**: Added a per-binding UUID (`binding_id`) on SQLite `sessions` rows and always append a unique suffix to newly created Pi session IDs. Deleting a named session and recreating the same name (even in another `cwd` or across instances) now generates a fresh `binding_id` and `session_id`, so resuming an older `worker_id` detaches cleanly (or rejects explicit `worker_id + session_name` conflicts) and can never overwrite the recreated session.
+- **P2 — Web Monitor F5 refresh 401**: `WebMonitorServer` now sets an `HttpOnly; SameSite=Strict` session cookie upon first `?token=...` authentication, and `monitor-app.js` also persists the token in `sessionStorage` with `credentials: "same-origin"` before stripping `?token=...` from the address bar, so browser refreshes succeed while keeping the URL clean.
+- **P3 — Web API oversized body handling**: Requests exceeding the 128 KB limit now receive a clean `413 Payload Too Large` JSON response instead of abruptly destroying the TCP socket.
+- **P3 — Antigravity `permission_mode` visibility**: Included `permission_mode` in `list_sessions` output and passed it to `_formatCommandSummary()` so `_monitor_stream` displays `--mode <level>` accurately.
+- **Docs**: Updated the `README.md` MCP Tools table for `agy`, `permission_mode`, and `open_monitor` (`start_web` / `open_browser`), and added Codex Desktop/CLI prompt & skill templates under `examples/codex/`.
+
 ## [0.5.0] - 2027-01-01
 
 ### Added

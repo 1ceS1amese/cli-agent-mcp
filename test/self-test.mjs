@@ -1220,7 +1220,7 @@ test("MCP handshake, MCP App resource/entrypoints, open_monitor, and list_agents
       clientInfo: { name: "self-test", version: "1.0.0" },
     });
     assert.equal(init.result.serverInfo.name, "cli-agent-mcp");
-    assert.equal(init.result.serverInfo.version, "0.5.0");
+    assert.equal(init.result.serverInfo.version, "0.5.1");
     assert.ok(init.result.capabilities.resources, "Expected resources capability for MCP App");
     client.notify("notifications/initialized");
 
@@ -1338,8 +1338,8 @@ if (prompt.includes("SLEEP_FOREVER")) {
     });
     assert.equal(started.isError, false, JSON.stringify(started.data));
     assert.equal(started.data.status, "completed");
-    assert.equal(started.data.session_id, "lifecycle-demo");
-    assert.equal(started.data.last_message, "ECHO:HELLO_STEP_1|SESSION:lifecycle-demo");
+    assert.match(started.data.session_id, /^lifecycle-demo-[a-f0-9]+-[a-f0-9]+$/);
+    assert.equal(started.data.last_message, `ECHO:HELLO_STEP_1|SESSION:${started.data.session_id}`);
     assert.equal(started.data.recent_tools.length, 1);
 
     const resumed = await client.callTool("resume_worker", {
@@ -1350,7 +1350,8 @@ if (prompt.includes("SLEEP_FOREVER")) {
     assert.equal(resumed.isError, false, JSON.stringify(resumed.data));
     assert.equal(resumed.data.status, "completed");
     assert.equal(resumed.data.parent_worker_id, started.data.worker_id);
-    assert.equal(resumed.data.last_message, "ECHO:FOLLOWUP_STEP_2|SESSION:lifecycle-demo");
+    assert.equal(resumed.data.session_id, started.data.session_id);
+    assert.equal(resumed.data.last_message, `ECHO:FOLLOWUP_STEP_2|SESSION:${started.data.session_id}`);
 
     const sleeper = await client.callTool("start_worker", {
       agent: "pi",
@@ -1900,6 +1901,69 @@ if (prompt.includes("SLEEP_LONG")) {
     const cwdAfter = await clientA.callTool("list_sessions", { agent: "pi" });
     const cwdRec = cwdAfter.data.sessions.find((s) => s.session_name === "cwd-strict-sess");
     assert.equal(cwdRec.cwd, tmpDir, "Stored cwd must remain unchanged after rejected resume_worker");
+
+    // 10. P1 regression: Delete session in instance B + recreate same name in another cwd;
+    // resuming instance A's historical worker_id must NOT overwrite the recreated session (both ASCII and CJK names).
+    const altDir = path.join(tmpDir, "alternate-project");
+    fs.mkdirSync(altDir, { recursive: true });
+    for (const delName of ["reuse-delete-recreate", "重建隔离会话"]) {
+      const origRun = await clientA.callTool("start_worker", {
+        agent: "pi",
+        cwd: tmpDir,
+        session_name: delName,
+        model: "m1",
+        tools: "read",
+        prompt: "orig",
+        wait_sec: 15,
+      });
+      assert.equal(origRun.isError, false, JSON.stringify(origRun.data));
+
+      const delRes = await clientB.callTool("delete_session", { agent: "pi", session_name: delName });
+      assert.equal(delRes.isError, false, JSON.stringify(delRes.data));
+
+      const recreated = await clientB.callTool("start_worker", {
+        agent: "pi",
+        cwd: altDir,
+        session_name: delName,
+        model: "m2",
+        tools: "read,grep",
+        prompt: "recreated",
+        wait_sec: 15,
+      });
+      assert.equal(recreated.isError, false, JSON.stringify(recreated.data));
+      assert.notEqual(
+        recreated.data.session_id,
+        origRun.data.session_id,
+        `Recreated Pi session "${delName}" must get a distinct session_id`
+      );
+
+      // Explicit old worker_id + recreated session_name must be rejected.
+      const conflictAfterRecreate = await clientA.callTool("resume_worker", {
+        worker_id: origRun.data.worker_id,
+        session_name: delName,
+        prompt: "should-reject",
+        wait_sec: 10,
+      });
+      assert.equal(conflictAfterRecreate.isError, true, "Old worker_id + recreated session_name must be rejected");
+
+      // Resuming old worker_id alone must detach without overwriting recreated binding.
+      const detachedAfterRecreate = await clientA.callTool("resume_worker", {
+        worker_id: origRun.data.worker_id,
+        prompt: "detached-old-run",
+        wait_sec: 15,
+      });
+      assert.equal(detachedAfterRecreate.isError, false, JSON.stringify(detachedAfterRecreate.data));
+      assert.equal(detachedAfterRecreate.data.detached_from_session_name, delName);
+
+      // Verify SQLite state remains intact (altDir, m2, read,grep, new session_id).
+      const checkSess = await clientB.callTool("list_sessions", { agent: "pi" });
+      const rec = checkSess.data.sessions.find((s) => s.session_name === delName);
+      assert.ok(rec, `Recreated session "${delName}" must exist`);
+      assert.equal(rec.cwd, altDir);
+      assert.equal(rec.model, "m2");
+      assert.equal(rec.tools, "read,grep");
+      assert.equal(rec.session_id, recreated.data.session_id);
+    }
   } finally {
     await Promise.all([clientA.close(), clientB.close()]);
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1996,6 +2060,12 @@ console.log(JSON.stringify({ event: "result", result: { conversation_id: convId,
     assert.equal(parsed2.convId, "agy-conv-1111-2222");
     assert.equal(parsed2.permMode, "auto");
 
+    // list_sessions must expose permission_mode, and _monitor_stream command_line must show --mode auto.
+    const agySessions = await client.callTool("list_sessions", { agent: "agy" });
+    assert.equal(agySessions.isError, false);
+    const agyRec = agySessions.data.sessions.find((s) => s.session_name === "cross-host-agy-task");
+    assert.equal(agyRec?.permission_mode, "auto", `Expected permission_mode in list_sessions: ${JSON.stringify(agyRec)}`);
+
     // Terminal stream renders agy init, tool, assistant, and turn_done entries cleanly.
     const streamRes = await client.callTool("_monitor_stream", {
       worker_id: r1.data.worker_id,
@@ -2003,6 +2073,11 @@ console.log(JSON.stringify({ event: "result", result: { conversation_id: convId,
       limit: 50,
     });
     assert.equal(streamRes.isError, false);
+    assert.match(
+      streamRes.structuredContent.command_line || "",
+      /--mode auto/,
+      `Expected --mode auto in command_line: ${streamRes.structuredContent.command_line}`
+    );
     const kinds = streamRes.structuredContent.entries.map((e) => e.kind);
     assert.ok(kinds.includes("system"), `Expected system entry, got ${JSON.stringify(kinds)}`);
     assert.ok(kinds.includes("tool_start"), `Expected tool_start entry, got ${JSON.stringify(kinds)}`);
@@ -2081,14 +2156,32 @@ test("Embedded Local Web Monitor enforces token & origin security and serves mon
     });
     assert.equal(badTool.status, 403);
 
-    // 4. Valid token serves the exact single-file monitor.html bundle.
+    // 4. Valid token serves the exact single-file monitor.html bundle and sets HttpOnly SameSite=Strict cookie.
     const okHtml = await fetch(webUrl);
     assert.equal(okHtml.status, 200);
+    const setCookie = okHtml.headers.get("set-cookie") || "";
+    assert.match(setCookie, /cli_agent_monitor_token=/);
+    assert.match(setCookie, /HttpOnly/i);
+    assert.match(setCookie, /SameSite=Strict/i);
+    const cookiePair = setCookie.split(";")[0];
     const htmlBody = await okHtml.text();
     assert.match(htmlBody, /CLI Agent 监控/);
     assert.match(htmlBody, /X-Monitor-Token/);
+    assert.match(htmlBody, /cli-agent-monitor-token/);
 
-    // 5. Valid token calls _monitor_snapshot over HTTP and returns unified snapshot + agent_catalog.
+    // 4b. Simulated F5 refresh (`GET /` without ?token) succeeds using the issued session cookie.
+    const refreshHtml = await fetch(`${baseUrl}/`, {
+      headers: { Cookie: cookiePair },
+    });
+    assert.equal(refreshHtml.status, 200);
+
+    // 4c. Invalid cookie must still be rejected with 401.
+    const badCookieHtml = await fetch(`${baseUrl}/`, {
+      headers: { Cookie: "cli_agent_monitor_token=wrongtoken" },
+    });
+    assert.equal(badCookieHtml.status, 401);
+
+    // 5. Valid token (and cookie-only auth) calls _monitor_snapshot over HTTP and returns unified snapshot + agent_catalog.
     const okApi = await fetch(`${baseUrl}/api/tool`, {
       method: "POST",
       headers: {
@@ -2103,6 +2196,37 @@ test("Embedded Local Web Monitor enforces token & origin security and serves mon
     assert.equal(payload.isError, false);
     assert.equal(payload.structuredContent.summary.running_workers, 0);
     assert.ok(payload.structuredContent.agent_catalog.some((a) => a.id === "agy"));
+
+    const cookieApi = await fetch(`${baseUrl}/api/tool`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: cookiePair,
+        Origin: baseUrl,
+      },
+      body: JSON.stringify({ name: "_monitor_snapshot", arguments: {} }),
+    });
+    assert.equal(cookieApi.status, 200);
+    const cookiePayload = await cookieApi.json();
+    assert.equal(cookiePayload.isError, false);
+
+    // 6. Oversized body (> 128 KB) returns clean 413 Payload Too Large instead of resetting the socket.
+    const bigBody = JSON.stringify({
+      name: "_monitor_snapshot",
+      arguments: { session_name: "x".repeat(140 * 1024) },
+    });
+    const tooLargeRes = await fetch(`${baseUrl}/api/tool`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Monitor-Token": token,
+        Origin: baseUrl,
+      },
+      body: bigBody,
+    });
+    assert.equal(tooLargeRes.status, 413);
+    const tooLargeJson = await tooLargeRes.json();
+    assert.equal(tooLargeJson.isError, true);
   } finally {
     await client.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -46,10 +46,10 @@ English | [简体中文](./README.zh-CN.md)
 
 ### Option 1: Install from GitHub Release Tarball (Recommended for Global CLI)
 
-Download `cli-agent-mcp-0.5.0.tgz` from the [Releases](https://github.com/1ceS1amese/cli-agent-mcp/releases) page, or install directly via npm:
+Download `cli-agent-mcp-0.5.1.tgz` from the [Releases](https://github.com/1ceS1amese/cli-agent-mcp/releases) page, or install directly via npm:
 
 ```bash
-npm install -g https://github.com/1ceS1amese/cli-agent-mcp/releases/download/v0.5.0/cli-agent-mcp-0.5.0.tgz
+npm install -g https://github.com/1ceS1amese/cli-agent-mcp/releases/download/v0.5.1/cli-agent-mcp-0.5.1.tgz
 ```
 
 This exposes three global commands:
@@ -158,16 +158,16 @@ cli-agent-watch --runs-dir ~/.cli-agent-mcp/runs --once
 
 | Tool | Required Params | Purpose |
 | :--- | :--- | :--- |
-| `list_agents` | — | Detect local Codex & Pi binaries, versions, and capabilities |
-| `start_worker` | `agent`, `cwd`, `session_name`* | Start or automatically continue a named session (`*` optional only when `ephemeral: true`); supports `new_session`, `model`, `effort`, `sandbox`, `tools`, `review`, `review_uncommitted`, `review_base`, `no_mcp`, `no_extensions`, `timeout_sec`, `wait_sec` |
-| `resume_worker` | `prompt` + (`session_name` \| `worker_id` \| `session_id`) | Continue a persisted named session (across restarts) or historical worker, preserving saved restrictions and enforcing `cwd` consistency |
+| `list_agents` | — | Detect local Codex, Pi, and Antigravity (`agy`) binaries, versions, and capabilities |
+| `start_worker` | `agent`, `cwd`, `session_name`* | Start or automatically continue a named session (`*` optional only when `ephemeral: true`); supports `new_session`, `model`, `effort`, `sandbox`, `permission_mode` (`agy`: `accept-edits`/`auto`/`plan`), `tools`, `review`, `review_uncommitted`, `review_base`, `no_mcp`, `no_extensions`, `timeout_sec`, `wait_sec` |
+| `resume_worker` | `prompt` + (`session_name` \| `worker_id` \| `session_id`) | Continue a persisted named session (across restarts) or historical worker, preserving saved restrictions (`sandbox`, `permission_mode`, `tools`, `model`, `effort`) and enforcing `cwd` consistency |
 | `get_worker` | `worker_id` | Inspect live or persisted status, active tools, timeline events, output, usage, stderr tail, CLI takeover commands, and log paths |
 | `wait_worker` | `worker_ids` | Wait for `any` or `all` workers up to `wait_sec` (1..120), including remote workers owned by other MCP instances |
 | `list_workers` | — | List unified running and recent workers across instances (`status`, `agent`, `session_name`, `limit`) |
-| `list_sessions` | — | List persisted named sessions with run counts, reconciled status, and copyable `codex resume` / `pi --session` commands |
+| `list_sessions` | — | List persisted named sessions with run counts, `permission_mode`, reconciled status, and copyable `codex resume` / `pi --session` / `agy --conversation` commands |
 | `delete_session` | `session_name` | Unbind a non-running named session from `state.sqlite` (preserves native CLI transcripts on disk) |
 | `stop_worker` | `worker_id` | Terminate a running worker and its child process tree immediately (signals the owning instance via SQLite cross-instance) |
-| `open_monitor` | — | Open/refresh the interactive **CLI Agent Monitor** MCP App side pane |
+| `open_monitor` | — | Open/refresh the interactive **CLI Agent Monitor** (MCP App in supported hosts; supports `start_web` and `open_browser` for the built-in loopback Web Monitor) |
 | `_monitor_snapshot` | — | App-only internal tool (`visibility: ["app"]`) for tab/session list sync and filtered detail loading |
 | `_monitor_stream` | `worker_id` | App-only internal tool (`visibility: ["app"]`) returning incremental cursor-paginated terminal stream entries and live buffers |
 | `_monitor_open_shell` | `worker_id` \| `session_name` | App-only internal tool (`visibility: ["app"]`) launching the session directly in Windows Terminal / PowerShell 7 |

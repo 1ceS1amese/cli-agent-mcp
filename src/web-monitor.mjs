@@ -27,6 +27,26 @@ const ALLOWED_WEB_TOOLS = new Set([
 ]);
 
 const MAX_BODY_BYTES = 128 * 1024;
+const MONITOR_COOKIE_NAME = "cli_agent_monitor_token";
+
+function parseCookies(cookieHeader) {
+  const map = Object.create(null);
+  if (typeof cookieHeader !== "string" || !cookieHeader) return map;
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        map[key] = decodeURIComponent(val);
+      } catch {
+        map[key] = val;
+      }
+    }
+  }
+  return map;
+}
 
 function loadHtml(htmlPath) {
   const target = htmlPath || process.env.CLI_AGENT_APP_HTML || path.join(__dirname, "ui", "monitor.html");
@@ -40,21 +60,32 @@ function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
+    let tooLarge = false;
     req.on("data", (chunk) => {
       total += chunk.length;
       if (total > MAX_BODY_BYTES) {
-        reject(new Error("Request body too large."));
-        req.destroy();
+        tooLarge = true;
+        chunks.length = 0;
         return;
       }
-      chunks.push(chunk);
+      if (!tooLarge) {
+        chunks.push(chunk);
+      }
     });
     req.on("end", () => {
+      if (tooLarge) {
+        const err = new Error(`Payload Too Large (limit ${MAX_BODY_BYTES} bytes).`);
+        err.statusCode = 413;
+        reject(err);
+        return;
+      }
       try {
         const raw = Buffer.concat(chunks).toString("utf8").trim();
         resolve(raw ? JSON.parse(raw) : {});
       } catch {
-        reject(new Error("Invalid JSON request body."));
+        const err = new Error("Invalid JSON request body.");
+        err.statusCode = 400;
+        reject(err);
       }
     });
     req.on("error", reject);
@@ -147,13 +178,29 @@ export class WebMonitorServer {
         if (req.method === "GET" && (pathname === "/" || pathname === "/index.html" || pathname === "/monitor.html")) {
           const queryToken = parsedUrl.searchParams.get("token") || "";
           const headerToken = String(req.headers["x-monitor-token"] || "");
-          if (!timingSafeTokenEqual(queryToken, this.token) && !timingSafeTokenEqual(headerToken, this.token)) {
+          const cookies = parseCookies(req.headers.cookie);
+          const cookieToken = cookies[MONITOR_COOKIE_NAME] || "";
+
+          const authedByQuery = timingSafeTokenEqual(queryToken, this.token);
+          const authedByHeader = timingSafeTokenEqual(headerToken, this.token);
+          const authedByCookie = timingSafeTokenEqual(cookieToken, this.token);
+
+          if (!authedByQuery && !authedByHeader && !authedByCookie) {
             res.writeHead(401, { ...commonHeaders, "Content-Type": "text/plain; charset=utf-8" });
             res.end("Unauthorized: missing or invalid monitor token.");
             return;
           }
           const html = loadHtml(this.htmlPath);
-          res.writeHead(200, { ...commonHeaders, "Content-Type": "text/html; charset=utf-8" });
+          const respHeaders = {
+            ...commonHeaders,
+            "Content-Type": "text/html; charset=utf-8",
+          };
+          // Persist an HttpOnly SameSite=Strict session cookie so browser refreshes (F5) succeed
+          // even after monitor-app.js strips `?token=...` from the URL bar.
+          if (authedByQuery && !authedByCookie) {
+            respHeaders["Set-Cookie"] = `${MONITOR_COOKIE_NAME}=${encodeURIComponent(this.token)}; Path=/; HttpOnly; SameSite=Strict`;
+          }
+          res.writeHead(200, respHeaders);
           res.end(html);
           return;
         }
@@ -167,13 +214,27 @@ export class WebMonitorServer {
           }
 
           const headerToken = String(req.headers["x-monitor-token"] || "");
-          if (!timingSafeTokenEqual(headerToken, this.token)) {
+          const cookies = parseCookies(req.headers.cookie);
+          const cookieToken = cookies[MONITOR_COOKIE_NAME] || "";
+          if (!timingSafeTokenEqual(headerToken, this.token) && !timingSafeTokenEqual(cookieToken, this.token)) {
             res.writeHead(401, { ...commonHeaders, "Content-Type": "application/json; charset=utf-8" });
             res.end(JSON.stringify({ isError: true, error: "Unauthorized: invalid monitor token." }));
             return;
           }
 
-          const body = await readJsonBody(req);
+          let body;
+          try {
+            body = await readJsonBody(req);
+          } catch (bodyErr) {
+            const status = bodyErr?.statusCode || 400;
+            res.writeHead(status, {
+              ...commonHeaders,
+              "Content-Type": "application/json; charset=utf-8",
+              ...(status === 413 ? { Connection: "close" } : {}),
+            });
+            res.end(JSON.stringify({ isError: true, error: bodyErr?.message || "Invalid request body." }));
+            return;
+          }
           const toolName = typeof body?.name === "string" ? body.name : "";
           const toolArgs = body?.arguments && typeof body.arguments === "object" ? body.arguments : {};
 

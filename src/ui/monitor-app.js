@@ -4,20 +4,35 @@ import {
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
 
-const app = new App({ name: "cli-agent-monitor", version: "0.5.0" }, {});
+const app = new App({ name: "cli-agent-monitor", version: "0.5.1" }, {});
 
 // Dual transport: MCP Apps postMessage when embedded in a host iframe (Antigravity / Codex Desktop / Claude Desktop),
 // or authenticated loopback HTTP (`/api/tool`) when opened via the built-in Local Web Monitor (`cli-agent-web`).
+const MONITOR_TOKEN_STORAGE_KEY = "cli-agent-monitor-token";
 const urlParams = new URLSearchParams(window.location.search || "");
 let webMonitorToken = urlParams.get("token") || "";
+if (!webMonitorToken) {
+  try {
+    webMonitorToken = window.sessionStorage?.getItem(MONITOR_TOKEN_STORAGE_KEY) || "";
+  } catch {
+    // ignore in sandboxed iframes without sessionStorage
+  }
+}
 const isHttpOrigin = window.location.protocol === "http:" || window.location.protocol === "https:";
 let transportMode = isHttpOrigin && (webMonitorToken || window.parent === window) ? "http" : "mcp-app";
-if (webMonitorToken && window.history?.replaceState) {
+if (webMonitorToken) {
   try {
-    const cleanUrl = `${window.location.pathname}${window.location.hash || ""}`;
-    window.history.replaceState(null, "", cleanUrl);
+    window.sessionStorage?.setItem(MONITOR_TOKEN_STORAGE_KEY, webMonitorToken);
   } catch {
-    // ignore in restricted sandbox frames
+    // ignore
+  }
+  if (urlParams.has("token") && window.history?.replaceState) {
+    try {
+      const cleanUrl = `${window.location.pathname}${window.location.hash || ""}`;
+      window.history.replaceState(null, "", cleanUrl);
+    } catch {
+      // ignore in restricted sandbox frames
+    }
   }
 }
 
@@ -25,6 +40,7 @@ async function callTool(name, args = {}) {
   if (transportMode === "http") {
     const resp = await fetch("/api/tool", {
       method: "POST",
+      credentials: "same-origin",
       headers: {
         "Content-Type": "application/json",
         ...(webMonitorToken ? { "X-Monitor-Token": webMonitorToken } : {}),

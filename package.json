@@ -1,6 +1,6 @@
 {
   "name": "cli-agent-mcp",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Lightweight zero-runtime-dependency universal MCP server, dual-transport side-pane/web terminal monitor, and CLI watcher to orchestrate local Codex CLI, Pi CLI, and Antigravity CLI (`agy`) workers with persistent named sessions.",
   "license": "AGPL-3.0-only",
   "author": "1ceS1amese",

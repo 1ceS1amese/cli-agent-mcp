@@ -25,7 +25,7 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set([
 
 const SERVER_INFO = {
   name: "cli-agent-mcp",
-  version: "0.5.0",
+  version: "0.5.1",
 };
 
 const AGENT_IDS = listAgentIds();

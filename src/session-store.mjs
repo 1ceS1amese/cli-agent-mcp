@@ -95,6 +95,7 @@ function rowToSession(row) {
   if (!row) return null;
   return {
     key: row.key,
+    binding_id: row.binding_id || null,
     session_name: row.session_name,
     agent: row.agent,
     session_id: row.session_id || null,
@@ -208,6 +209,7 @@ export class SessionStore {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS sessions (
         key TEXT PRIMARY KEY,
+        binding_id TEXT,
         session_name TEXT NOT NULL,
         agent TEXT NOT NULL,
         session_id TEXT,
@@ -289,6 +291,11 @@ export class SessionStore {
     }
     try {
       this.db.exec("ALTER TABLE sessions ADD COLUMN permission_mode TEXT;");
+    } catch {
+      // Column already exists
+    }
+    try {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN binding_id TEXT;");
     } catch {
       // Column already exists
     }
@@ -515,6 +522,7 @@ export class SessionStore {
       if (resetSession || !existing) {
         const nextRecord = {
           key,
+          binding_id: crypto.randomUUID(),
           session_name: sessionName,
           agent,
           session_id: resetSession ? null : sessionId || null,
@@ -560,6 +568,7 @@ export class SessionStore {
 
       const updated = {
         ...existing,
+        binding_id: existing.binding_id || crypto.randomUUID(),
         session_id: nextSessionId,
         cwd: cwd || existing.cwd,
         label: label ?? existing.label,
@@ -598,19 +607,20 @@ export class SessionStore {
     this.db
       .prepare(
         `INSERT INTO sessions (
-          key, session_name, agent, session_id, session_file, cwd, label, model, effort,
+          key, binding_id, session_name, agent, session_id, session_file, cwd, label, model, effort,
           sandbox, permission_mode, tools, no_mcp, no_extensions, skip_git_repo_check, status, run_count,
           last_worker_id, recent_worker_ids, last_message_preview, last_error,
           native_synced, native_sync_detail, cli_commands,
           owner_instance_id, owner_pid, active_worker_id, created_at, updated_at
         ) VALUES (
-          ?, ?, ?, ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?,
           ?, ?, ?,
           ?, ?, ?, ?, ?
         )
         ON CONFLICT(key) DO UPDATE SET
+          binding_id = excluded.binding_id,
           session_name = excluded.session_name,
           agent = excluded.agent,
           session_id = excluded.session_id,
@@ -642,6 +652,7 @@ export class SessionStore {
       )
       .run(
         rec.key,
+        rec.binding_id ?? null,
         rec.session_name,
         rec.agent,
         rec.session_id ?? null,

@@ -704,9 +704,10 @@ export class WorkerManager {
 
     // Atomically acquire cross-process session lock in SQLite before spawning child.
     let acquiredSession = false;
+    let acquiredBindingId = null;
     if (!ephemeral && (sessionName || sessionId)) {
       try {
-        this.sessionStore.acquireSessionRun({
+        const acquiredRec = this.sessionStore.acquireSessionRun({
           agent,
           sessionName,
           sessionId,
@@ -725,6 +726,7 @@ export class WorkerManager {
           activeLocalWorkerIds: this._getRunningIds(),
         });
         acquiredSession = Boolean(sessionName);
+        acquiredBindingId = acquiredRec?.binding_id || null;
       } catch (err) {
         if (cmdSpec.promptFilePath) safeUnlink(cmdSpec.promptFilePath);
         throw err;
@@ -775,6 +777,7 @@ export class WorkerManager {
       agent,
       mode,
       sessionName: sessionName || null,
+      sessionBindingId: acquiredBindingId,
       reusedSession: Boolean(reusedSession),
       resetSession: Boolean(resetSession),
       sessionFile: null,
@@ -1024,9 +1027,11 @@ export class WorkerManager {
           params.skip_git_repo_check !== undefined ? params.skip_git_repo_check : existing.skip_git_repo_check;
       } else {
         // Creating a fresh session (either first time, previous creation failed with no session_id, or new_session=true).
+        // Always append a unique random suffix for Pi so deleting and recreating the same session_name
+        // never collides with an earlier session_id.
         resetSession = true;
         if (params.agent === "pi") {
-          const suffix = existing ? crypto.randomBytes(2).toString("hex") : null;
+          const suffix = crypto.randomBytes(3).toString("hex");
           piCreateSessionId = derivePiSessionId(sessionName, suffix);
         }
       }
@@ -1117,6 +1122,15 @@ export class WorkerManager {
       }
       cwd = prev.cwd;
 
+      const matchesBinding = (currentBinding) => {
+        if (!currentBinding || !sessionId) return false;
+        if (currentBinding.session_id !== sessionId) return false;
+        if (prev.sessionBindingId && currentBinding.binding_id && currentBinding.binding_id !== prev.sessionBindingId) {
+          return false;
+        }
+        return true;
+      };
+
       if (explicitSessionName) {
         // Explicit worker_id + session_name MUST agree on the currently bound session (never silently rebind or resurrect).
         if (prev.sessionName && prev.sessionName !== explicitSessionName) {
@@ -1130,18 +1144,18 @@ export class WorkerManager {
             `Named session "${explicitSessionName}" (${agent}) is not currently bound (it may have been deleted). Omit session_name to resume worker "${params.worker_id}" detached, or start a new session with start_worker.`
           );
         }
-        if (!sessionId || currentBinding.session_id !== sessionId) {
+        if (!matchesBinding(currentBinding)) {
           throw new Error(
             `Conflicting parameters: worker "${params.worker_id}" (session_id=${sessionId || "none"}) does not match current binding of "${explicitSessionName}" (session_id=${currentBinding.session_id || "none"}). Omit session_name to resume the historical worker detached, or omit worker_id to continue "${explicitSessionName}".`
           );
         }
         sessionName = explicitSessionName;
       } else if (prev.sessionName) {
-        // Keep binding ONLY when the named session still exists and points to this exact session_id.
-        // If rebound (new_session succeeded or failed with null session_id) or deleted via delete_session,
+        // Keep binding ONLY when the named session still exists and matches both session_id and binding_id.
+        // If deleted & recreated, rebound (new_session succeeded or failed with null session_id), or deleted,
         // resume this historical worker detached so it never overwrites, restores, or resurrects the named session.
         const currentBinding = this.sessionStore.get(agent, prev.sessionName);
-        if (currentBinding && sessionId && currentBinding.session_id === sessionId) {
+        if (matchesBinding(currentBinding)) {
           sessionName = prev.sessionName;
         } else {
           sessionName = null;
@@ -1410,6 +1424,7 @@ export class WorkerManager {
         model: s.model || null,
         effort: s.effort || null,
         sandbox: s.sandbox || null,
+        permission_mode: s.permission_mode || null,
         tools: s.tools || null,
         status: effectiveStatus,
         run_count: s.run_count || 1,
@@ -1553,6 +1568,7 @@ export class WorkerManager {
       model: live?.model || sessionRec?.model || null,
       effort: live?.effort || sessionRec?.effort || null,
       sandbox: live?.sandbox || sessionRec?.sandbox || null,
+      permission_mode: live?.permissionMode || detail.permission_mode || sessionRec?.permission_mode || null,
       tools: live?.tools || sessionRec?.tools || null,
     });
     return {
