@@ -2,6 +2,12 @@
 
 All notable changes to `cli-agent-mcp` are documented in this file.
 
+## [0.5.2] - 2027-01-01
+
+### Fixed
+- **P2 — Multi-instance Web Monitor cookie isolation**: Scoped the Web Monitor session cookie name per listening port (`cli_agent_monitor_token_<port>`), preventing concurrent Web Monitor instances on `127.0.0.1` from overwriting each other's authentication cookie in the same browser.
+- **P3 — Per-worker historical config snapshots**: Persisted `model`, `effort`, `sandbox`, `permission_mode`, and `tools` directly on SQLite `workers` rows (with backward-compatible `ALTER TABLE` upgrades) so historical workers keep their exact per-turn configuration across restarts and cross-instance queries instead of falling back to the session's latest config.
+
 ## [0.5.1] - 2027-01-01
 
 ### Fixed

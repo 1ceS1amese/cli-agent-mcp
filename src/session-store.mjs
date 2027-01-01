@@ -141,6 +141,11 @@ function rowToWorker(row) {
     status: row.status,
     pid: row.pid || null,
     cwd: row.cwd,
+    model: row.model || null,
+    effort: row.effort || null,
+    sandbox: row.sandbox || null,
+    permission_mode: row.permission_mode || null,
+    tools: row.tools || null,
     session_id: row.session_id || null,
     elapsed_sec: Number(row.elapsed_sec) || 0,
     idle_sec: Number(row.idle_sec) || 0,
@@ -257,6 +262,11 @@ export class SessionStore {
         status TEXT NOT NULL,
         pid INTEGER,
         cwd TEXT NOT NULL,
+        model TEXT,
+        effort TEXT,
+        sandbox TEXT,
+        permission_mode TEXT,
+        tools TEXT,
         session_id TEXT,
         elapsed_sec REAL NOT NULL DEFAULT 0,
         idle_sec REAL NOT NULL DEFAULT 0,
@@ -283,21 +293,21 @@ export class SessionStore {
       CREATE INDEX IF NOT EXISTS idx_workers_session ON workers(agent, session_name);
     `);
 
-    // Backward-compatible schema upgrade for existing state.sqlite databases.
-    try {
-      this.db.exec("ALTER TABLE workers ADD COLUMN stop_requested INTEGER NOT NULL DEFAULT 0;");
-    } catch {
-      // Column already exists
-    }
-    try {
-      this.db.exec("ALTER TABLE sessions ADD COLUMN permission_mode TEXT;");
-    } catch {
-      // Column already exists
-    }
-    try {
-      this.db.exec("ALTER TABLE sessions ADD COLUMN binding_id TEXT;");
-    } catch {
-      // Column already exists
+    for (const ddl of [
+      "ALTER TABLE workers ADD COLUMN stop_requested INTEGER NOT NULL DEFAULT 0;",
+      "ALTER TABLE workers ADD COLUMN model TEXT;",
+      "ALTER TABLE workers ADD COLUMN effort TEXT;",
+      "ALTER TABLE workers ADD COLUMN sandbox TEXT;",
+      "ALTER TABLE workers ADD COLUMN permission_mode TEXT;",
+      "ALTER TABLE workers ADD COLUMN tools TEXT;",
+      "ALTER TABLE sessions ADD COLUMN permission_mode TEXT;",
+      "ALTER TABLE sessions ADD COLUMN binding_id TEXT;",
+    ]) {
+      try {
+        this.db.exec(ddl);
+      } catch {
+        // Column already exists
+      }
     }
 
     this._migrateLegacySessionsJson();
@@ -792,18 +802,25 @@ export class SessionStore {
       .prepare(
         `INSERT INTO workers (
           worker_id, instance_id, owner_pid, agent, mode, session_name, reused_session, label,
-          status, pid, cwd, session_id, elapsed_sec, idle_sec, turns, event_count,
+          status, pid, cwd, model, effort, sandbox, permission_mode, tools,
+          session_id, elapsed_sec, idle_sec, turns, event_count,
           active_tools, recent_tools, recent_events, last_message_preview, usage, error,
           started_at, ended_at, logs, cli_commands, updated_at
         ) VALUES (
           ?, ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?
         )
         ON CONFLICT(worker_id) DO UPDATE SET
           status = excluded.status,
           pid = excluded.pid,
+          model = excluded.model,
+          effort = excluded.effort,
+          sandbox = excluded.sandbox,
+          permission_mode = excluded.permission_mode,
+          tools = excluded.tools,
           session_id = excluded.session_id,
           elapsed_sec = excluded.elapsed_sec,
           idle_sec = excluded.idle_sec,
@@ -832,6 +849,11 @@ export class SessionStore {
         workerSnapshot.status,
         workerSnapshot.pid ?? null,
         workerSnapshot.cwd,
+        workerSnapshot.model ?? null,
+        workerSnapshot.effort ?? null,
+        workerSnapshot.sandbox ?? null,
+        workerSnapshot.permission_mode ?? null,
+        workerSnapshot.tools ?? null,
         workerSnapshot.session_id ?? null,
         Number(workerSnapshot.elapsed_sec) || 0,
         Number(workerSnapshot.idle_sec) || 0,

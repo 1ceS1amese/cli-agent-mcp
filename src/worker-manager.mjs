@@ -213,6 +213,11 @@ export class WorkerManager {
       status: w.status,
       pid: w.pid,
       cwd: w.cwd,
+      model: w.model || null,
+      effort: w.effort || null,
+      sandbox: w.sandbox || null,
+      permission_mode: w.permissionMode || null,
+      tools: w.tools || null,
       session_id: st.sessionId,
       elapsed_sec: Math.round((endOrNow - w.startedAt) / 100) / 10,
       idle_sec: w.status === "running" ? Math.round((now - st.lastActivityAt) / 100) / 10 : 0,
@@ -1282,7 +1287,11 @@ export class WorkerManager {
         status: w.status,
         pid: w.pid,
         cwd: w.cwd,
+        model: w.model || null,
+        effort: w.effort || null,
+        sandbox: w.sandbox || null,
         permission_mode: w.permissionMode || null,
+        tools: w.tools || null,
         session_id: st.sessionId,
         session_file: w.sessionFile,
         native_synced: w.nativeSynced,
@@ -1557,19 +1566,17 @@ export class WorkerManager {
           afterSeq: after_seq,
           limit,
         });
-    const sessionRec =
-      detail.session_name ? this.sessionStore.get(detail.agent, detail.session_name) : null;
     const cmdLine = this._formatCommandSummary({
       agent: detail.agent,
       mode: detail.mode,
       session_name: detail.session_name,
       session_id: detail.session_id,
       ephemeral: detail.ephemeral,
-      model: live?.model || sessionRec?.model || null,
-      effort: live?.effort || sessionRec?.effort || null,
-      sandbox: live?.sandbox || sessionRec?.sandbox || null,
-      permission_mode: live?.permissionMode || detail.permission_mode || sessionRec?.permission_mode || null,
-      tools: live?.tools || sessionRec?.tools || null,
+      model: live ? live.model : (detail.model ?? null),
+      effort: live ? live.effort : (detail.effort ?? null),
+      sandbox: live ? live.sandbox : (detail.sandbox ?? null),
+      permission_mode: live ? live.permissionMode : (detail.permission_mode ?? null),
+      tools: live ? live.tools : (detail.tools ?? null),
     });
     return {
       updated_at: new Date().toISOString(),

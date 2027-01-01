@@ -45,10 +45,10 @@
 
 ### 方式一：通过 GitHub Release 安装包全局部署（推荐）
 
-从 [Releases](https://github.com/1ceS1amese/cli-agent-mcp/releases) 下载 `cli-agent-mcp-0.5.1.tgz`，或直接用 npm 全局安装：
+从 [Releases](https://github.com/1ceS1amese/cli-agent-mcp/releases) 下载 `cli-agent-mcp-0.5.2.tgz`，或直接用 npm 全局安装：
 
 ```bash
-npm install -g https://github.com/1ceS1amese/cli-agent-mcp/releases/download/v0.5.1/cli-agent-mcp-0.5.1.tgz
+npm install -g https://github.com/1ceS1amese/cli-agent-mcp/releases/download/v0.5.2/cli-agent-mcp-0.5.2.tgz
 ```
 
 安装后即可直接使用三个全局命令：

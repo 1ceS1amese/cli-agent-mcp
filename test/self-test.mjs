@@ -1220,7 +1220,7 @@ test("MCP handshake, MCP App resource/entrypoints, open_monitor, and list_agents
       clientInfo: { name: "self-test", version: "1.0.0" },
     });
     assert.equal(init.result.serverInfo.name, "cli-agent-mcp");
-    assert.equal(init.result.serverInfo.version, "0.5.1");
+    assert.equal(init.result.serverInfo.version, "0.5.2");
     assert.ok(init.result.capabilities.resources, "Expected resources capability for MCP App");
     client.notify("notifications/initialized");
 
@@ -2093,6 +2093,57 @@ console.log(JSON.stringify({ event: "result", result: { conversation_id: convId,
       assert.equal(shellDry.isError, false);
       assert.equal(shellDry.structuredContent.human_command, "agy --conversation agy-conv-1111-2222");
     }
+
+    // P3 regression: changing permission_mode across turns must preserve each historical worker's own
+    // permission_mode across restarts / cross-instance queries (never retroactively overwritten by latest session config).
+    const r3 = await client.callTool("start_worker", {
+      agent: "agy",
+      cwd: tmpDir,
+      session_name: "cross-host-agy-task",
+      permission_mode: "plan",
+      prompt: "turn three plan",
+      wait_sec: 15,
+    });
+    assert.equal(r3.isError, false, JSON.stringify(r3.data));
+    const r4 = await client.callTool("start_worker", {
+      agent: "agy",
+      cwd: tmpDir,
+      session_name: "cross-host-agy-task",
+      permission_mode: "accept-edits",
+      prompt: "turn four accept-edits",
+      wait_sec: 15,
+    });
+    assert.equal(r4.isError, false, JSON.stringify(r4.data));
+
+    // Query historical workers from a separate MCP instance (SQLite-backed cross-instance / post-restart path).
+    const reader = createMcpClient({ CLI_AGENT_MCP_RUNS_DIR: tmpRuns, AGY_BIN: mockAgyBin });
+    try {
+      await reader.request("initialize", {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "agy-reader", version: "1.0.0" },
+      });
+      reader.notify("notifications/initialized");
+
+      for (const [wid, expectedMode] of [
+        [r1.data.worker_id, "auto"],
+        [r3.data.worker_id, "plan"],
+        [r4.data.worker_id, "accept-edits"],
+      ]) {
+        const wInfo = await reader.callTool("get_worker", { worker_id: wid });
+        assert.equal(wInfo.isError, false);
+        assert.equal(wInfo.data.permission_mode, expectedMode);
+        const st = await reader.callTool("_monitor_stream", { worker_id: wid, after_seq: 0, limit: 50 });
+        assert.equal(st.isError, false);
+        assert.match(
+          st.structuredContent.command_line || "",
+          new RegExp(`--mode ${expectedMode}\\b`),
+          `Historical worker ${wid} should keep --mode ${expectedMode}, got: ${st.structuredContent.command_line}`
+        );
+      }
+    } finally {
+      await reader.close();
+    }
   } finally {
     await client.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -2156,11 +2207,12 @@ test("Embedded Local Web Monitor enforces token & origin security and serves mon
     });
     assert.equal(badTool.status, 403);
 
-    // 4. Valid token serves the exact single-file monitor.html bundle and sets HttpOnly SameSite=Strict cookie.
+    // 4. Valid token serves the exact single-file monitor.html bundle and sets port-scoped HttpOnly SameSite=Strict cookie.
     const okHtml = await fetch(webUrl);
     assert.equal(okHtml.status, 200);
     const setCookie = okHtml.headers.get("set-cookie") || "";
-    assert.match(setCookie, /cli_agent_monitor_token=/);
+    const expectedCookieName = `cli_agent_monitor_token_${parsedUrl.port}`;
+    assert.ok(setCookie.startsWith(`${expectedCookieName}=`), `Expected port-scoped cookie ${expectedCookieName}, got: ${setCookie}`);
     assert.match(setCookie, /HttpOnly/i);
     assert.match(setCookie, /SameSite=Strict/i);
     const cookiePair = setCookie.split(";")[0];
@@ -2177,9 +2229,42 @@ test("Embedded Local Web Monitor enforces token & origin security and serves mon
 
     // 4c. Invalid cookie must still be rejected with 401.
     const badCookieHtml = await fetch(`${baseUrl}/`, {
-      headers: { Cookie: "cli_agent_monitor_token=wrongtoken" },
+      headers: { Cookie: `${expectedCookieName}=wrongtoken` },
     });
     assert.equal(badCookieHtml.status, 401);
+
+    // 4d. Multi-instance Web Monitor cookie isolation: opening a second instance on another port
+    // uses a distinct cookie name so both pages refresh cleanly in the same browser jar.
+    const client2 = createMcpClient({ CLI_AGENT_MCP_RUNS_DIR: tmpRuns });
+    try {
+      await client2.request("initialize", {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "codex-desktop-sim-2", version: "1.0.0" },
+      });
+      client2.notify("notifications/initialized");
+      const mon2 = await client2.callTool("open_monitor", { start_web: true });
+      assert.equal(mon2.isError, false);
+      const webUrl2 = mon2.structuredContent?.web_url;
+      const parsedUrl2 = new URL(webUrl2);
+      assert.notEqual(parsedUrl2.port, parsedUrl.port);
+
+      const okHtml2 = await fetch(webUrl2);
+      assert.equal(okHtml2.status, 200);
+      const setCookie2 = okHtml2.headers.get("set-cookie") || "";
+      const expectedCookieName2 = `cli_agent_monitor_token_${parsedUrl2.port}`;
+      assert.ok(setCookie2.startsWith(`${expectedCookieName2}=`), `Expected port-scoped cookie ${expectedCookieName2}, got: ${setCookie2}`);
+      const cookiePair2 = setCookie2.split(";")[0];
+
+      // Browser sends both cookies for 127.0.0.1; both instances must authenticate independently.
+      const combinedJar = `${cookiePair}; ${cookiePair2}`;
+      const refreshA = await fetch(`${baseUrl}/`, { headers: { Cookie: combinedJar } });
+      const refreshB = await fetch(`${parsedUrl2.origin}/`, { headers: { Cookie: combinedJar } });
+      assert.equal(refreshA.status, 200, "Instance A refresh must stay 200 after opening Instance B");
+      assert.equal(refreshB.status, 200, "Instance B refresh must stay 200 alongside Instance A");
+    } finally {
+      await client2.close();
+    }
 
     // 5. Valid token (and cookie-only auth) calls _monitor_snapshot over HTTP and returns unified snapshot + agent_catalog.
     const okApi = await fetch(`${baseUrl}/api/tool`, {

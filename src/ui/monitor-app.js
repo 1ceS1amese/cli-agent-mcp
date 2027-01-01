@@ -4,7 +4,7 @@ import {
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
 
-const app = new App({ name: "cli-agent-monitor", version: "0.5.1" }, {});
+const app = new App({ name: "cli-agent-monitor", version: "0.5.2" }, {});
 
 // Dual transport: MCP Apps postMessage when embedded in a host iframe (Antigravity / Codex Desktop / Claude Desktop),
 // or authenticated loopback HTTP (`/api/tool`) when opened via the built-in Local Web Monitor (`cli-agent-web`).

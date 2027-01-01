@@ -46,10 +46,10 @@ English | [简体中文](./README.zh-CN.md)
 
 ### Option 1: Install from GitHub Release Tarball (Recommended for Global CLI)
 
-Download `cli-agent-mcp-0.5.1.tgz` from the [Releases](https://github.com/1ceS1amese/cli-agent-mcp/releases) page, or install directly via npm:
+Download `cli-agent-mcp-0.5.2.tgz` from the [Releases](https://github.com/1ceS1amese/cli-agent-mcp/releases) page, or install directly via npm:
 
 ```bash
-npm install -g https://github.com/1ceS1amese/cli-agent-mcp/releases/download/v0.5.1/cli-agent-mcp-0.5.1.tgz
+npm install -g https://github.com/1ceS1amese/cli-agent-mcp/releases/download/v0.5.2/cli-agent-mcp-0.5.2.tgz
 ```
 
 This exposes three global commands:

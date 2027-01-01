@@ -27,7 +27,7 @@ const ALLOWED_WEB_TOOLS = new Set([
 ]);
 
 const MAX_BODY_BYTES = 128 * 1024;
-const MONITOR_COOKIE_NAME = "cli_agent_monitor_token";
+const MONITOR_COOKIE_PREFIX = "cli_agent_monitor_token";
 
 function parseCookies(cookieHeader) {
   const map = Object.create(null);
@@ -145,6 +145,10 @@ export class WebMonitorServer {
     return `http://127.0.0.1:${this.port}`;
   }
 
+  get cookieName() {
+    return `${MONITOR_COOKIE_PREFIX}_${this.port || 0}`;
+  }
+
   _isOriginAllowed(origin) {
     if (!origin) return true;
     return (
@@ -179,7 +183,7 @@ export class WebMonitorServer {
           const queryToken = parsedUrl.searchParams.get("token") || "";
           const headerToken = String(req.headers["x-monitor-token"] || "");
           const cookies = parseCookies(req.headers.cookie);
-          const cookieToken = cookies[MONITOR_COOKIE_NAME] || "";
+          const cookieToken = cookies[this.cookieName] || "";
 
           const authedByQuery = timingSafeTokenEqual(queryToken, this.token);
           const authedByHeader = timingSafeTokenEqual(headerToken, this.token);
@@ -195,10 +199,10 @@ export class WebMonitorServer {
             ...commonHeaders,
             "Content-Type": "text/html; charset=utf-8",
           };
-          // Persist an HttpOnly SameSite=Strict session cookie so browser refreshes (F5) succeed
-          // even after monitor-app.js strips `?token=...` from the URL bar.
+          // Persist a port-scoped HttpOnly SameSite=Strict session cookie so multiple Web Monitor
+          // instances on 127.0.0.1 never overwrite each other and F5 refreshes stay authenticated.
           if (authedByQuery && !authedByCookie) {
-            respHeaders["Set-Cookie"] = `${MONITOR_COOKIE_NAME}=${encodeURIComponent(this.token)}; Path=/; HttpOnly; SameSite=Strict`;
+            respHeaders["Set-Cookie"] = `${this.cookieName}=${encodeURIComponent(this.token)}; Path=/; HttpOnly; SameSite=Strict`;
           }
           res.writeHead(200, respHeaders);
           res.end(html);
@@ -215,7 +219,7 @@ export class WebMonitorServer {
 
           const headerToken = String(req.headers["x-monitor-token"] || "");
           const cookies = parseCookies(req.headers.cookie);
-          const cookieToken = cookies[MONITOR_COOKIE_NAME] || "";
+          const cookieToken = cookies[this.cookieName] || "";
           if (!timingSafeTokenEqual(headerToken, this.token) && !timingSafeTokenEqual(cookieToken, this.token)) {
             res.writeHead(401, { ...commonHeaders, "Content-Type": "application/json; charset=utf-8" });
             res.end(JSON.stringify({ isError: true, error: "Unauthorized: invalid monitor token." }));
